@@ -1,0 +1,49 @@
+{
+  "base_revision": 2,
+  "message": "添加本格候选",
+  "operations": [
+    {
+      "op": "set_panel_art",
+      "page_id": "station",
+      "panel_id": "wide",
+      "selected": {
+        "image": "snow.png",
+        "crop": [
+          0.003,
+          0.004,
+          0.494,
+          0.325
+        ]
+      },
+      "candidates": [
+        {
+          "image": "snow.png",
+          "crop": [
+            0.003,
+            0.33733,
+            0.494,
+            0.325
+          ]
+        },
+        {
+          "image": "snow.png",
+          "crop": [
+            0.503,
+            0.004,
+            0.494,
+            0.325
+          ]
+        },
+        {
+          "image": "snow.png",
+          "crop": [
+            0.503,
+            0.33733,
+            0.494,
+            0.325
+          ]
+        }
+      ]
+    }
+  ]
+}

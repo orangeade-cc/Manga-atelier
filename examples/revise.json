@@ -1,0 +1,14 @@
+{
+  "base_revision": 2,
+  "message": "在月台前插入远景，只改月台第二格",
+  "operations": [
+    {
+      "op": "insert_page", "before": "station",
+      "page": {
+        "id": "snow", "title": "初雪", "width": 832, "height": 1216,
+        "panels": [{"id": "wide", "rect": [0, 0, 1, 1], "prompt": "distant mountains, snow"}]
+      }
+    },
+    {"op": "set_panel_prompt", "page_id": "station", "panel_id": "close", "prompt": "red scarf, looking back"}
+  ]
+}

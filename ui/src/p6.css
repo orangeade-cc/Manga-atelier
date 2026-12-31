@@ -1,0 +1,515 @@
+body,
+button,
+input,
+textarea,
+select {
+  font-family: var(--ui-font), 'Segoe UI', 'Microsoft Yahei UI', sans-serif;
+}
+body,
+header button,
+.toolbar button,
+.properties,
+.properties button,
+.home button,
+.properties label,
+.tabs button {
+  font-size: var(--ui-size);
+}
+.board {
+  background: var(--stage) !important;
+}
+.p6.veil {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: center;
+  background: #17223729;
+}
+.p6.palette {
+  align-items: start;
+  padding-top: 14vh;
+  background: #1017241a;
+}
+.p6 article {
+  background: #fff;
+  color: #232735;
+  border-radius: 14px;
+  box-shadow:
+    0 18px 60px #16233933,
+    0 2px 8px #18192716;
+  border: 1px solid #7773;
+  padding: 0;
+  overflow: hidden;
+  max-height: 84vh;
+}
+.p6 .cast {
+  width: min(555px, 93vw);
+}
+.find6 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--edge);
+}
+.find6 input {
+  flex: 1;
+  border: none;
+  background: none;
+  outline: none;
+  box-shadow: none;
+  font-size: 17px;
+  min-width: 0;
+}
+.find6 svg {
+  width: 21px;
+  height: 21px;
+}
+.p6 kbd {
+  font: 12px 'Segoe UI';
+  padding: 2px 7px;
+  color: var(--muted);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+}
+.castList {
+  padding: 7px;
+  max-height: min(52vh, 360px);
+  overflow: auto;
+}
+.castList button,
+.prefNav button {
+  width: 100%;
+  justify-content: start;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  height: 38px;
+}
+.castList .chosen,
+.prefNav button.active {
+  background: var(--tint);
+  color: var(--blue);
+}
+.p6 .prefWindow {
+  display: grid;
+  grid-template-columns: 182px 1fr;
+  width: min(780px, 94vw);
+  height: min(565px, 84vh);
+  position: relative;
+}
+.prefNav {
+  padding: 18px 10px;
+  background: #f1f3f7;
+  border-right: 1px solid var(--edge);
+}
+.prefNav h3,
+.prefMain h3 {
+  font-size: 16px;
+  margin: 0 0 14px 6px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.prefNav input {
+  width: 100%;
+  margin: 2px 0 18px;
+}
+.prefMain {
+  padding: 22px 26px;
+  overflow: auto;
+}
+.prefMain label {
+  height: auto;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--edge);
+  gap: 8px;
+}
+.prefMain label input,
+.prefMain label select {
+  width: auto;
+  max-width: 230px;
+}
+.prefMain .close6 {
+  position: absolute;
+  right: 15px;
+  top: 13px;
+}
+.prefMain .line button[aria-label] {
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  color: white;
+  padding: 3px;
+}
+.prefMain label input[type='color'] {
+  width: 30px;
+  padding: 2px;
+}
+.themes {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.themes button {
+  flex: 1;
+  flex-wrap: wrap;
+  height: auto;
+  padding: 8px;
+}
+.swatch {
+  width: 100%;
+  height: 76px;
+  display: grid;
+  grid-template-columns: 22% 1fr 30%;
+  gap: 5px;
+  background: #e1e5eb;
+  border-radius: 6px;
+  border: 1px solid #7773;
+  padding: 6px;
+}
+.swatch i {
+  background: #fff;
+  border-radius: 3px;
+}
+.swatch i:first-child {
+  border-top: 8px solid var(--blue);
+}
+.swatch i:nth-child(2) {
+  margin: 5px 16%;
+}
+.swatch.dark,
+.swatch.system {
+  background: #20232a;
+}
+.swatch.dark i,
+.swatch.system i:last-child {
+  background: #383e49;
+}
+.swatch.system {
+  background: linear-gradient(110deg, #e1e5eb 50%, #20232a 50%);
+}
+.night {
+  --ink: #e1e5eb;
+  --edge: #ffffff20;
+  --muted: #a8b1be;
+  color-scheme: dark;
+}
+.night
+  :is(
+    body,
+    header,
+    main,
+    nav,
+    aside,
+    section,
+    .home,
+    .home > div,
+    .toolbar,
+    .properties,
+    .tabs,
+    .objects,
+    .context,
+    .veil article,
+    .prefNav,
+    .generator,
+    .strip,
+    .paintStatus,
+    .styleMenu,
+    .typeMenu,
+    .fontList,
+    .booktools,
+    .page,
+    .addSpeech,
+    .layerList,
+    .materials,
+    .status,
+    .candidates,
+    .taskList,
+    .stages,
+    .pane,
+    .queueDialog,
+    .viewer,
+    .viewerTools,
+    .viewerActions
+  ) {
+  background-color: #23262d;
+  color: #e1e5eb;
+}
+.night
+  :is(
+    .prefNav,
+    .home nav,
+    .pageGrid,
+    .strip,
+    .properties details,
+    .properties .tags,
+    .recipePreview,
+    .styleMenu
+  ) {
+  background-color: #1e2127;
+}
+.night :is(h1, h2, h3, b, label, summary, strong, button, span, small) {
+  color: inherit;
+}
+.night :is(input, textarea, select, button:not(.save, .active, .chosen, .danger, [aria-label])) {
+  color: #dce2ed;
+  background-color: #2e323b;
+  border-color: #ffffff20;
+}
+.night button:hover,
+.night .layerRow.chosen,
+.night button.active {
+  background-color: #394458;
+  color: #fff;
+}
+.night button:disabled {
+  opacity: 0.45;
+}
+.night :is(.mini, .paper) {
+  color: #171a20;
+  background: white;
+}
+.inline6 {
+  position: absolute;
+  z-index: 8;
+  resize: both;
+  transform: translate(-50%, -50%);
+  width: 220px;
+  min-height: 84px;
+  background: white;
+  color: #222;
+  box-shadow: 0 4px 20px #1113;
+}
+.snap6 {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.snap6 i {
+  position: absolute;
+  display: block;
+  background: #de469d;
+}
+.snap6 i:first-child {
+  height: 100%;
+  width: 1px;
+}
+.snap6 i:last-child {
+  width: 100%;
+  height: 1px;
+}
+.context {
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+}
+.p6 .castList {
+  overflow-x: hidden;
+}
+.p6 .castList button {
+  height: 37px;
+  box-sizing: border-box;
+}
+.p6 input:not([type='checkbox'], [type='color'], [hidden]),
+.p6 select {
+  border: 1px solid var(--edge);
+  padding: 7px 9px;
+  border-radius: 6px;
+}
+.p6 .find6 input:not([type='checkbox'], [type='color'], [hidden]) {
+  border: none;
+  box-shadow: none;
+}
+.p6 input:focus {
+  outline: 1px solid var(--blue);
+}
+.p6 .find6 input:focus {
+  outline: none;
+}
+.p6 .prefMain .line {
+  margin: 8px 0;
+}
+.night .prefMain,
+.night .p6 .cast,
+.night .prefWindow {
+  color: #e3e7ef;
+  background: #24272e;
+}
+.night .swatch.light {
+  background: #dfe1e8;
+}
+.night .prefNav button.active,
+.night .castList button.chosen {
+  background: #334969;
+  color: #ecf4ff;
+}
+.night
+  :is(.toolbar, .generator, .tabs, .stage, .strip, .booktools, .addSpeech, .properties, .layerList)
+  button:not(.save, .active, .danger) {
+  background-color: transparent;
+  color: #e4eaf5;
+}
+.night .prefNav input,
+.night .prefMain input,
+.night .prefMain select {
+  background: #171c24;
+  color: #ecefff;
+}
+.night
+  :is(
+    .properties .promptPin,
+    .choices,
+    .inspector,
+    .wordTools,
+    .toolbox,
+    .bubbleTools,
+    .penbar,
+    .segments,
+    .pagebar,
+    .speechList,
+    .speechHead,
+    .frameMode,
+    .review,
+    .roles,
+    .editTools,
+    .promptPopup,
+    .styleBank,
+    .styleActions,
+    .properties .words,
+    .properties .panelSwitch,
+    .properties .advanced,
+    .layouts,
+    .pageGrid,
+    .taskList,
+    .layoutsGrid,
+    .matches
+  ) {
+  background: #24272e;
+  color: #dce2ed;
+}
+.night
+  .properties
+  :is(
+    input:not([type='range'], [type='color'], [type='checkbox']),
+    textarea,
+    select,
+    .words textarea
+  ),
+.night .properties .tags button,
+.night .generator select,
+.night .generator input:not([type='range'], [type='checkbox']),
+.night .prefNav input {
+  background: #171b22;
+  color: #e1e5ed;
+  border-color: #fff2;
+}
+.night
+  :is(.properties, .inspector, .choices, .pagebar, .toolbar, .generator, .booktools)
+  :is(.active, button.active, .selected) {
+  background: #384969;
+  color: #edf6ff;
+}
+.night
+  :is(
+    .line,
+    .row,
+    .properties,
+    .choices,
+    .generator,
+    .inspector,
+    .booktools,
+    .speechHead,
+    .toolbar,
+    .prefNav
+  )
+  :is(b, small, label, h3, summary) {
+  color: #c7d1e1;
+}
+.night .prefNav button:not(.active) {
+  background: transparent;
+}
+.night .home button,
+.night .toolbar button,
+.night .properties button,
+.night .choices button {
+  color: #dce2ed;
+}
+.night :is(.stage, .choices, .generator, .properties, .tabs, .prefNav) button.save {
+  background: var(--blue);
+  color: #fff;
+}
+.night .words .line,
+.night .properties .words .tags {
+  background: #24272e;
+}
+.p6 .prefWindow input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+}
+.night .segments.tabs,
+.night .tab,
+.night .promptPin {
+  box-shadow: none;
+}
+.night .frame.selected b {
+  color: white;
+}
+.paper {
+  isolation: isolate;
+}
+.paper .frame {
+  touch-action: none;
+}
+.paper .handles {
+  pointer-events: none;
+  z-index: 100002;
+}
+.paper .handles i {
+  pointer-events: auto;
+}
+.paper .anchors {
+  z-index: 100001;
+}
+.objects.layerList {
+  display: flex;
+  flex-direction: column;
+  z-index: 14;
+  min-width: 230px;
+  resize: both;
+  max-width: 90vw;
+}
+.objects.layerList > .layerRow {
+  flex-shrink: 0;
+  cursor: grab;
+}
+.objects.layerList > .floatBar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: inherit;
+  flex: none;
+}
+.floatBar {
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.floatBar input,
+.floatBar button {
+  touch-action: auto;
+}
+.veil article.allPages {
+  width: 84vw;
+  height: 82vh;
+  resize: both;
+  min-width: 580px;
+  min-height: 290px;
+  max-width: 96vw;
+  max-height: 94vh;
+}

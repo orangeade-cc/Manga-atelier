@@ -1,0 +1,114 @@
+{
+  "base_revision": 3,
+  "message": "设置画风与独立角色词",
+  "operations": [
+    {
+      "op": "set_page_artist",
+      "page_id": "station",
+      "artist": {
+        "name": "雪国 · 晨光",
+        "params": {"model":"nai-diffusion-5-full","sampler":"k_euler","steps":24,"scale":5,"seed":null,"strength":0.6,"quality":true,"cfg_rescale":0.1,"variety":false,"resolution":[832,1216]},
+        "prompt": "watercolor, soft lighting, pastel colors",
+        "negative": "watermark, lowres"
+      }
+    },
+    {
+      "op": "set_page_artist",
+      "page_id": "clock",
+      "artist": {
+        "name": "雪国 · 晨光",
+        "prompt": "watercolor, soft lighting, pastel colors",
+        "negative": "watermark, lowres"
+      }
+    },
+    {
+      "op": "set_page_artist",
+      "page_id": "train",
+      "artist": {
+        "name": "雪国 · 晨光",
+        "prompt": "watercolor, soft lighting, pastel colors",
+        "negative": "watermark, lowres"
+      }
+    },
+    {
+      "op": "set_panel_anchors",
+      "page_id": "station",
+      "panel_id": "close",
+      "anchors": [
+        {
+          "id": "traveler",
+          "enabled": true,
+          "center": [
+            0.55,
+            0.45
+          ],
+          "role": {
+            "name": "旅人",
+            "prompt": "black hair, red scarf, winter coat",
+            "negative": "hat"
+          }
+        }
+      ]
+    },
+    {
+      "op": "set_panel_anchors",
+      "page_id": "station",
+      "panel_id": "portrait",
+      "anchors": [
+        {
+          "id": "traveler",
+          "enabled": true,
+          "center": [
+            0.48,
+            0.45
+          ],
+          "role": {
+            "name": "旅人",
+            "prompt": "black hair, red scarf, winter coat",
+            "negative": "hat"
+          }
+        }
+      ]
+    },
+    {
+      "op": "set_panel_anchors",
+      "page_id": "clock",
+      "panel_id": "close",
+      "anchors": [
+        {
+          "id": "traveler",
+          "enabled": true,
+          "center": [
+            0.5,
+            0.45
+          ],
+          "role": {
+            "name": "旅人",
+            "prompt": "black hair, red scarf, winter coat",
+            "negative": "hat"
+          }
+        }
+      ]
+    },
+    {
+      "op": "set_panel_anchors",
+      "page_id": "train",
+      "panel_id": "wide",
+      "anchors": [
+        {
+          "id": "traveler",
+          "enabled": true,
+          "center": [
+            0.57,
+            0.45
+          ],
+          "role": {
+            "name": "旅人",
+            "prompt": "black hair, red scarf, winter coat",
+            "negative": "hat"
+          }
+        }
+      ]
+    }
+  ]
+}

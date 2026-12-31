@@ -1,0 +1,1414 @@
+:root {
+  --surface9: #fff;
+  --back9: #f3f4f7;
+  --nav9: #eaedf2;
+  --ink9: #21252e;
+  --quiet9: #687284;
+  --line9: #18294317;
+  --fill9: #1724430b;
+  --pick9: color-mix(in srgb, var(--blue) 10%, var(--surface9));
+  --ok9: #137a58;
+  --warn9: #b96813;
+}
+.night {
+  --surface9: #2a2c32;
+  --back9: #202227;
+  --nav9: #24272d;
+  --ink9: #f2f3f6;
+  --quiet9: #b0b7c4;
+  --line9: #ffffff1a;
+  --fill9: #ffffff10;
+  --ok9: #64d9aa;
+  --warn9: #ffb767;
+}
+.genVeil9.veil {
+  z-index: 64;
+  background: #17213342;
+}
+.genVeil9 article.window9,
+.p6.veil article.prefWindow {
+  border-radius: 17px;
+  background: var(--back9);
+  box-shadow:
+    0 24px 72px #0a122536,
+    0 3px 10px #0a122519,
+    0 0 0 1px #13171d20;
+  overflow: hidden;
+  color: var(--ink9);
+  padding: 0;
+  max-width: 94vw;
+  max-height: 92vh;
+}
+.genVeil9 article.window9 {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.window9 [hidden] {
+  display: none !important;
+}
+.window9 button,
+.prefWindow button {
+  margin: 0;
+  border-radius: 8px;
+  min-height: 28px;
+  gap: 6px;
+}
+.genVeil9 .window9 button:not(.save, .danger, .active, .partOn, .star9) {
+  background: transparent;
+  color: inherit;
+}
+.genVeil9 .window9 button:not(.save, .active, .partOn):hover,
+.p6 .prefWindow button:not(.save, .active):hover {
+  background: var(--fill9);
+}
+.genVeil9 .window9 button.save,
+.p6 .prefWindow button.save {
+  background: var(--blue);
+  height: 34px;
+  color: #fff;
+  border: none;
+  padding: 0 16px;
+  font-weight: 500;
+}
+.window9 .save svg {
+  width: 14px;
+}
+.genVeil9 .window9 .floatBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 57px;
+  padding: 0 18px 0 22px;
+  border-bottom: 1px solid var(--line9);
+  background: var(--surface9);
+  flex: none;
+}
+.window9 .floatBar > svg:first-child {
+  display: none;
+}
+.window9 .floatBar > svg {
+  color: var(--blue);
+  width: 19px;
+  height: 19px;
+}
+.window9 .floatBar > b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.window9 .floatBar button,
+.p6 .prefMain .close6 {
+  background: var(--fill9) !important;
+  min-width: 26px;
+  min-height: 26px;
+  height: 26px;
+  width: 26px;
+  border-radius: 50%;
+  color: var(--quiet9);
+}
+.window9 small,
+.prefWindow small {
+  font-size: 12px;
+  color: var(--quiet9);
+}
+.window9 .batchTools,
+.window9 .batchSummary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  flex: none;
+}
+.window9 .batchTools {
+  flex-wrap: wrap;
+}
+.window9 .batchSummary {
+  justify-content: space-between;
+  background: var(--surface9);
+  border-top: 1px solid var(--line9);
+  min-height: 64px;
+}
+.batchSummary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: auto;
+}
+.batchSummary button {
+  flex: none;
+}
+.window9 .seg9,
+.window9 .find9 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line9);
+  border-radius: 10px;
+  background: var(--surface9);
+  padding: 3px;
+  margin: 0;
+  min-width: 0;
+}
+.window9 .find9 {
+  padding: 0 10px;
+  color: var(--quiet9);
+  font-weight: 400;
+}
+.window9 .find9:focus-within {
+  box-shadow: 0 0 0 2px var(--blue);
+}
+.window9 .find9 input:not([type='checkbox']) {
+  background: transparent;
+  font-size: 13px;
+  padding: 0 4px;
+  height: 33px;
+  width: 185px;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  color: var(--ink9);
+}
+.window9 .find9 svg {
+  width: 16px;
+}
+.window9 .seg9 button {
+  padding: 3px 12px;
+  min-height: 26px;
+  font-size: 13px;
+  gap: 5px;
+}
+.window9 .seg9 button.active {
+  color: var(--blue);
+  background: var(--pick9);
+  font-weight: 600;
+}
+.genVeil9 .pick9.picked9 .pageShot {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.genVeil9 .plan9 {
+  width: min(1180px, 93vw);
+  height: min(840px, 89vh);
+}
+.genVeil9 .single9 {
+  width: 620px;
+  height: auto;
+}
+.batchTools input[type='range'] {
+  width: 114px;
+  padding: 0;
+  background: none;
+}
+.batchGrid {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--thumb), 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 25px 22px;
+  padding: 12px 24px 24px;
+}
+.pick9 {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.genVeil9 .pick9 .pageShot {
+  width: 100%;
+  border: none;
+  padding: 0;
+  display: block;
+  position: relative;
+  box-shadow:
+    0 2px 6px #1c273b1a,
+    0 0 0 1px var(--line9);
+  border-radius: 4px;
+  background: white !important;
+  overflow: hidden;
+  height: auto;
+  min-height: 0;
+  line-height: 0;
+}
+.pick9 .pageShot > div,
+.pick9 .pageShot .paper.mini {
+  width: 100% !important;
+  pointer-events: none;
+}
+.pageShot .paper.mini {
+  box-shadow: none;
+}
+.region9 {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: #64748b0e;
+  color: #8291a6;
+  box-shadow: inset 0 0 0 1px #8291a659;
+}
+.region9.on {
+  background: #087af928;
+  box-shadow: inset 0 0 0 2px #1485f9;
+}
+.region9 b {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  background: #16273daa;
+  color: #fff;
+  font-size: 10px;
+  line-height: 17px;
+  min-width: 17px;
+  border-radius: 5px;
+}
+.region9.on b {
+  background: var(--blue);
+}
+.pick9 .check9 {
+  box-sizing: border-box;
+  height: 20px;
+  width: 20px;
+  flex: none;
+  background: #ffffffea;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #10161e35;
+  border: 1px solid #8792a15c;
+  display: grid;
+  place-items: center;
+}
+.pageShot > .check9 {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+}
+.pick9.picked9 .pageShot > .check9,
+.pick9 .partOn .check9 {
+  background: var(--blue);
+  border: 1px solid white;
+  color: white;
+}
+.pick9 .check9 svg {
+  width: 14px;
+  stroke-width: 3;
+}
+.pickInfo {
+  min-width: 0;
+  flex: 1;
+}
+.genVeil9 .pickInfo :is(.pickName, .pickCount) {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 2px 1px;
+  min-height: 23px;
+}
+.pickName b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pickName small,
+.taskText b small {
+  font: 600 11px 'Segoe UI';
+  background: var(--fill9);
+  color: var(--quiet9);
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.picked9 .pickName small {
+  background: var(--pick9);
+  color: var(--blue);
+}
+.genVeil9 .pickInfo .pickCount {
+  color: var(--quiet9) !important;
+  font-size: 12px;
+  opacity: 1;
+}
+.pickCount span {
+  margin-left: auto;
+}
+.pickCount svg {
+  width: 14px;
+}
+.parts9 {
+  display: grid;
+  gap: 6px;
+  margin-top: 7px;
+}
+.genVeil9 .parts9 button {
+  padding: 6px;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  border: 1px solid var(--line9);
+  display: flex;
+  justify-content: flex-start;
+  background: var(--surface9) !important;
+}
+.genVeil9 .parts9 button.partOn {
+  border-color: var(--blue);
+  color: var(--ink9);
+  background: var(--pick9) !important;
+}
+.parts9 .partImg,
+.taskPic {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 46px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--nav9);
+}
+.partImg svg,
+.partImg img,
+.taskPic svg {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.parts9 button > span:nth-child(2) {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.parts9 .check9 {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+}
+.parts9 .check9 svg {
+  width: 12px;
+  height: 12px;
+}
+.parts9 small {
+  font-size: 11px;
+  white-space: normal;
+}
+.batchGrid.compact9 {
+  display: block;
+  padding: 22px;
+}
+.compact9 .pick9 {
+  flex-direction: row;
+  gap: 20px;
+}
+.compact9 .pick9 .pageShot {
+  width: 36%;
+  flex: none;
+}
+.compact9 .partImg {
+  width: 54px;
+  height: 58px;
+}
+.compact9 .pickCount {
+  cursor: default;
+}
+.window9 .amber9 {
+  color: var(--warn9) !important;
+  white-space: normal;
+}
+.window9 .empty9 {
+  grid-column: 1/-1;
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  padding: 55px;
+  color: var(--quiet9);
+}
+.empty9 svg {
+  width: 34px;
+  height: 34px;
+}
+.genVeil9 .jobs9 {
+  width: 745px;
+  max-height: min(83vh, 770px);
+}
+.queueRows {
+  overflow: auto;
+  margin: 0 18px 19px;
+  background: var(--surface9);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line9);
+}
+.task9 {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+}
+.task9 + .task9 {
+  border-top: 1px solid var(--line9);
+}
+.window9 .taskJump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 0;
+}
+.taskPic {
+  width: 52px;
+  height: 62px;
+  border-radius: 7px;
+}
+.taskText {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.taskText b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.taskText small {
+  white-space: normal;
+}
+.state9 {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--quiet9);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.state9 svg {
+  width: 15px;
+}
+.task9[data-state='完成'] .state9 {
+  color: var(--ok9);
+}
+.task9[data-state='生成中'] .state9 {
+  color: var(--blue);
+}
+.task9[data-state='失败'] .state9 {
+  color: #d34b42;
+}
+main .choices .strip button.current {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+main .choices .strip {
+  padding: 4px;
+}
+.genVeil9 .record9 {
+  padding: 0 0 18px;
+}
+.record9 pre {
+  margin: 15px;
+  overflow: auto;
+}
+.record9 > button {
+  margin-left: 15px;
+}
+.genVeil9 .settings9 {
+  width: 800px;
+  max-height: 90vh;
+}
+.settingsBody9 {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  min-height: 0;
+  height: min(450px, 66vh);
+}
+.settingsNav9,
+.p6 .prefWindow .prefNav {
+  background: var(--nav9);
+  padding: 18px 12px;
+  border-right: 1px solid var(--line9);
+}
+.settingsNav9 button,
+.p6 .prefWindow .prefNav button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: start;
+  gap: 9px;
+  height: 39px;
+  margin: 2px 0;
+  padding: 5px 9px;
+  color: var(--ink9);
+}
+.genVeil9 .settingsNav9 button.active,
+.p6 .prefWindow .prefNav button.active {
+  color: var(--ink9);
+  font-weight: 600;
+  background: var(--surface9);
+  box-shadow: 0 1px 4px #12234010;
+}
+.genVeil9 .settingsContent9,
+.p6 .prefWindow .prefMain {
+  background: var(--back9);
+  padding: 24px 28px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.genVeil9 .settingsContent9 fieldset,
+.genVeil9 .settingsContent9 .params {
+  margin: 0;
+  border: none;
+  min-width: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  align-items: stretch;
+}
+.genVeil9 .settingsContent9 h4,
+.p6 .prefMain h3 {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 0 0 13px 2px;
+  border: none;
+  margin: 0;
+}
+.p6 .prefMain h3:not(:first-of-type) {
+  margin-top: 24px;
+}
+.genVeil9 .settingsContent9 :is(label, .line, details, .balance9),
+.p6 .prefMain > label {
+  box-sizing: border-box;
+  display: flex;
+  margin: 0;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  min-height: 48px;
+  background: var(--surface9);
+  padding: 9px 14px;
+  gap: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line9);
+  color: var(--ink9);
+  font-weight: 400;
+}
+.genVeil9
+  .settingsContent9
+  :is(h4 + .line, h4 + label, h4 + .line + label, details, .balance9, details + .line),
+.p6 .prefMain > label:not(label + label) {
+  border-radius: 11px 11px 0 0;
+}
+.genVeil9
+  .settingsContent9
+  :is(
+    label:has(+ .credentialActions),
+    .balance9,
+    .line:has(+ details),
+    label:last-child,
+    details,
+    details + .line
+  ),
+.p6 .prefMain > label:not(:has(+ label)) {
+  border-radius: 0 0 11px 11px;
+  border-bottom: 0;
+}
+.genVeil9 .settingsContent9 :is(details, .line:has(+ details), details + .line, .balance9),
+.p6 .prefMain > label:not(label + label):not(:has(+ label)) {
+  border-radius: 11px;
+}
+.genVeil9 .settingsContent9 details {
+  display: block;
+  margin: 12px 0;
+  padding: 0 14px;
+}
+.settingsContent9 details summary {
+  padding: 14px 0;
+  cursor: pointer;
+}
+.genVeil9 .settingsContent9 fieldset:first-child > .line:first-of-type {
+  background: var(--fill9);
+  border-radius: 10px;
+  min-height: 0;
+  padding: 3px;
+  gap: 2px;
+  border: none;
+  margin-bottom: 15px;
+}
+.settingsContent9 fieldset:first-child > .line:first-of-type button {
+  flex: 1;
+  justify-content: center;
+  border-radius: 8px;
+}
+.genVeil9 .settingsContent9 .line button.active {
+  color: var(--ink9);
+  background: var(--surface9);
+  box-shadow: 0 1px 4px #0a122526;
+}
+.genVeil9 .settingsContent9 input:not([type='checkbox'], [type='range']),
+.p6 .prefWindow .prefMain input:not([type='checkbox'], [type='color'], [type='range'], [hidden]),
+.p6 .prefNav input,
+.genVeil9 .settingsContent9 select,
+.p6 .prefMain select {
+  border-radius: 7px;
+  border: 1px solid var(--line9);
+  box-shadow: none;
+  background: var(--fill9);
+  color: var(--ink9);
+  height: 30px;
+  padding: 4px 9px;
+  font-size: 13px;
+  max-width: 68%;
+  min-width: 0;
+}
+.p6 .prefWindow .prefNav input {
+  max-width: 100%;
+  background: var(--fill9);
+  height: 32px;
+}
+.genVeil9 .settingsContent9 input[type='number'],
+.genVeil9 .settingsContent9 input[type='text'] {
+  width: 120px;
+}
+.genVeil9 .settingsContent9 input:is([type='password'], [placeholder^='https']) {
+  width: 65%;
+}
+.genVeil9 .settingsContent9 :is(input, select):focus,
+.p6 .prefMain :is(input, select):focus {
+  outline: 2px solid var(--blue);
+}
+.settingsContent9 .credentialActions {
+  display: flex;
+  justify-content: end;
+  gap: 6px;
+  margin: 10px 0 16px;
+}
+.genVeil9 .credentialActions button,
+.p6 .prefMain button:not(.save, .active, .close6, [aria-label]) {
+  border: 1px solid var(--line9);
+  background: var(--surface9);
+  box-shadow: 0 1px 2px #131d300a;
+  padding: 5px 10px;
+  color: var(--ink9);
+}
+.genVeil9 .settingsContent9 .balance9 {
+  color: var(--ok9);
+  font-weight: 600;
+}
+.settings9 > button.save {
+  align-self: end;
+  margin: 12px 24px 16px;
+  min-width: 82px;
+}
+.genVeil9 .settingsContent9 :is(.line, label) > input[type='checkbox'],
+.p6 .prefWindow .prefMain label input[type='checkbox'] {
+  appearance: none;
+  cursor: pointer;
+  order: 2;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  box-sizing: border-box;
+  border: 0;
+  padding: 2px;
+  border-radius: 20px;
+  background: #939bad78;
+  transition: background 0.14s;
+  margin: 0;
+}
+.genVeil9 .settingsContent9 :is(.line, label) > input[type='checkbox']:checked,
+.p6 .prefWindow .prefMain label input[type='checkbox']:checked {
+  background: var(--blue);
+}
+.settingsContent9 input[type='checkbox']::before,
+.p6 .prefWindow .prefMain input[type='checkbox']::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  box-shadow: 0 1px 3px #121b3540;
+  border-radius: 50%;
+  transition: transform 0.14s;
+}
+.settingsContent9 input[type='checkbox']:checked::before,
+.p6 .prefWindow .prefMain input[type='checkbox']:checked::before {
+  transform: translateX(14px);
+}
+.settingsContent9 input:disabled {
+  opacity: 0.5;
+}
+.p6 .prefWindow {
+  width: 814px;
+  height: min(604px, 87vh);
+  grid-template-columns: 193px minmax(0, 1fr);
+}
+.p6 .prefMain .themes {
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.p6 .prefWindow .prefMain .themes button {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  padding: 8px;
+  border-radius: 11px;
+  background: var(--surface9);
+  border: 1px solid transparent;
+}
+.p6 .prefWindow .themes button.active {
+  border-color: var(--blue);
+  color: var(--blue);
+  box-shadow: 0 0 0 1px var(--blue);
+}
+.themes .swatch {
+  height: 84px;
+  padding: 7px;
+  gap: 4px;
+}
+.themes .swatch i {
+  box-shadow: 0 1px 3px #1112;
+}
+.themes .swatch i:first-child {
+  border-top: 6px solid var(--blue);
+}
+.themes .swatch i:last-child {
+  background-image: repeating-linear-gradient(0deg, transparent 0 7px, #80899538 7px 10px);
+  background-clip: content-box;
+  padding: 5px 3px;
+}
+.p6 .prefMain .line button[aria-label] {
+  width: 23px;
+  height: 23px;
+  min-height: 23px;
+}
+.p6 .prefMain .close6 {
+  border: none !important;
+  z-index: 2;
+}
+.p6 .prefWindow .prefMain > .line {
+  display: flex;
+  gap: 9px;
+  margin-bottom: 14px;
+}
+.p6 .prefMain .line input:not([hidden]) {
+  flex: 1;
+}
+.p6 .prefWindow .prefMain .line button {
+  white-space: nowrap;
+}
+.window9 button:disabled {
+  cursor: default;
+}
+.genVeil9 .window9 button.save:disabled {
+  opacity: 0.45;
+}
+.night .window9 button.save {
+  color: #fff;
+}
+@media (max-width: 1020px) {
+  .batchTools > svg,
+  .batchTools input[type='range'] {
+    display: none;
+  }
+  .settingsBody9 {
+    grid-template-columns: 158px 1fr;
+  }
+  .genVeil9 .settingsContent9 {
+    padding: 20px;
+  }
+}
+.genVeil9 .plan9:has(.few9) {
+  width: min(950px, 93vw);
+  height: auto;
+}
+.genVeil9 .plan9:has(.compact9),
+.genVeil9 .plan9:has(.batchGrid > .empty9):not(:has(.batchTools)) {
+  width: 620px;
+  height: auto;
+}
+.genVeil9 .plan9 .few9:not(.compact9) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--thumb)), 1fr));
+  padding-bottom: 22px;
+}
+.genVeil9 .plan9 .few9:not(.compact9) .pick9 {
+  max-width: 265px;
+  width: 100%;
+  justify-self: center;
+}
+.genVeil9 .plan9 .region9[data-toggle='true'] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.genVeil9 .plan9 .region9[data-toggle='true']:hover {
+  box-shadow: inset 0 0 0 3px var(--blue);
+  background: #0977ed3d;
+}
+.genVeil9 .settingsContent9 label > span small {
+  display: block;
+  font-weight: 400;
+  font-size: 11px;
+  margin-top: 2px;
+}
+.genVeil9 .window9 .settingsContent9 .balance9 {
+  border-radius: 11px;
+}
+.genVeil9 .settingsContent9 label:has(+ .credentialActions) {
+  border-bottom: none;
+}
+.genVeil9 .settingsContent9 label:has(+ .credentialActions):first-of-type {
+  border-radius: 11px;
+}
+.genVeil9 .settingsContent9 .params > .meter {
+  margin-top: 12px;
+}
+.genVeil9 .window9 fieldset .line input[type='checkbox']::before {
+  position: static;
+}
+.genVeil9 .window9 .batchSummary .save {
+  min-width: 128px;
+}
+.window9 .taskPic svg[viewBox],
+.window9 .partImg svg[viewBox] {
+  overflow: hidden;
+}
+@media (max-height: 720px) {
+  .genVeil9 .window9 .batchTools {
+    padding-block: 8px;
+  }
+  .genVeil9 .window9 .floatBar {
+    min-height: 48px;
+  }
+  .genVeil9 .window9 .batchSummary {
+    min-height: 52px;
+    padding-block: 8px;
+  }
+}
+.chainDismiss {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  cursor: default;
+}
+.chainDrop {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface9);
+  border: 1px solid var(--line9);
+  box-shadow:
+    0 10px 34px #0b19252b,
+    0 2px 6px #0e1a2914;
+  border-radius: 12px;
+  overflow: hidden;
+  color: var(--ink9);
+  padding: 6px;
+}
+.chainFind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 3px 4px 6px;
+  background: var(--fill9);
+  border-radius: 7px;
+  padding: 0 9px;
+  flex: none;
+}
+.chainFind svg {
+  width: 15px;
+  color: var(--quiet9);
+}
+.chainDrop .chainFind input {
+  color: var(--ink9);
+  height: 31px;
+  background: none;
+  box-shadow: none;
+  border: none;
+  outline: none;
+  width: 100%;
+}
+.chainList {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.chainDrop .chainList button[role='option'] {
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 7px 10px;
+  display: flex;
+  gap: 13px;
+  width: 100%;
+  min-height: 70px;
+  height: auto;
+  justify-content: start;
+  align-items: center;
+  text-align: left;
+  border-radius: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chainDrop .chainList button[data-hover='true'] {
+  background: var(--fill9);
+}
+.chainDrop .chainList button[aria-selected='true'] {
+  background: var(--pick9);
+  color: var(--blue);
+}
+.chainList > button > svg {
+  margin-left: auto;
+  flex: none;
+  width: 17px;
+  color: var(--blue);
+}
+.chainList > small {
+  padding: 13px;
+  display: block;
+}
+.chainPic {
+  display: grid;
+  place-items: center;
+  background: var(--nav9);
+  border-radius: 7px;
+  overflow: hidden;
+  height: 56px;
+  width: 56px;
+  flex: none;
+}
+.chainPic .styleThumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+:root {
+  --sys-pane: #fff;
+  --sys-row: #f6f6f7;
+  --sys-hair: #15151b13;
+  --sys-title: #19191c;
+  --sys-side: linear-gradient(130deg, #d9ecfc 0%, #e9eef3 37%, #e6e9ed 100%);
+}
+.night {
+  --sys-pane: #242426;
+  --sys-row: #303033;
+  --sys-title: #f2f2f5;
+  --sys-hair: #ffffff19;
+  --sys-side: linear-gradient(130deg, #263c51, #242931 50%, #22242a);
+}
+.p6.veil .prefWindow,
+.genVeil9.veil .settings9 {
+  width: min(838px, 94vw);
+  height: min(644px, 90vh);
+  border-radius: 19px;
+  color: var(--sys-title);
+}
+.p6.veil .prefWindow,
+.genVeil9 .window9 .settingsBody9 {
+  grid-template-columns: 30% 1fr;
+  gap: 0;
+}
+.genVeil9 .window9 .settingsBody9 {
+  height: 100%;
+}
+.p6.veil .prefWindow .prefMain,
+.genVeil9 .settings9 .settingsContent9 {
+  background: var(--sys-pane);
+  padding: 60px 22px 24px;
+  position: relative;
+  overflow: auto;
+  color: var(--sys-title);
+}
+.p6 .prefWindow .sysSide,
+.genVeil9 .settings9 .sysSide {
+  background: var(--sys-side);
+  padding: 12px 11px;
+  overflow: auto;
+  border-right: 1px solid var(--sys-hair);
+}
+.sysSide .sysActions {
+  display: flex;
+  align-items: center;
+  margin: 0 3px 17px;
+  justify-content: space-between;
+}
+.sysSide .sysArrows {
+  display: flex;
+  align-items: center;
+  padding: 1px 4px;
+  border-radius: 28px;
+  border: 1px solid var(--sys-hair);
+  background: #ffffff30;
+  box-shadow: 0 2px 5px #10264a06;
+}
+.sysSide .sysArrows button + button:before {
+  position: absolute;
+  content: '';
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--sys-hair);
+}
+.p6 .prefWindow .sysSide .sysActions button,
+.genVeil9 .settings9 .sysSide .sysActions button {
+  position: relative;
+  justify-content: center;
+  width: 30px;
+  height: 29px;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  margin: 0;
+  color: var(--sys-title);
+  border-radius: 15px;
+}
+.p6 .prefWindow .sysSide .sysActions button svg,
+.genVeil9 .settings9 .sysSide .sysActions button svg {
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  background: none;
+  color: inherit;
+}
+.p6 .prefWindow .sysSide .sysActions .close6,
+.genVeil9 .settings9 .sysSide .sysActions .close6 {
+  background: #161b2610 !important;
+}
+.sysSide .sysActions button:disabled {
+  opacity: 0.32;
+}
+.sysSide .sysSearch {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 19px;
+  border-radius: 18px;
+  background: #ffffff36;
+  box-shadow:
+    inset 0 1px 3px #001e4310,
+    0 1px 1px #fff3;
+  border: 1px solid #60799542;
+  padding: 0 10px;
+  color: var(--quiet9);
+}
+.sysSide .sysSearch:focus-within {
+  outline: 2px solid var(--blue);
+}
+.sysSide .sysSearch svg {
+  flex: none;
+  width: 15px;
+}
+.p6 .prefWindow .sysSide .sysSearch input,
+.genVeil9 .settings9 .sysSide .sysSearch input {
+  background: none;
+  color: var(--sys-title);
+  font-size: 14px;
+  padding: 0;
+  height: 31px;
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  outline: 0;
+  width: 100%;
+}
+.sysName {
+  font-size: 13px;
+  color: var(--quiet9);
+  font-weight: 600;
+  margin: 0 9px 7px;
+}
+.p6 .prefWindow .sysSide button.sysLink,
+.genVeil9 .settings9 .sysSide button.sysLink {
+  font-size: 14px;
+  font-weight: 500;
+  height: 36px;
+  color: var(--sys-title);
+  gap: 9px;
+  padding: 0 10px;
+  background: transparent;
+  margin: 1px 0;
+  letter-spacing: 0.1px;
+}
+.p6 .prefWindow .sysSide button.sysLink.active,
+.genVeil9 .settings9 .sysSide button.sysLink.active {
+  background: #0878f5;
+  color: white;
+  box-shadow: none;
+  font-weight: 600;
+}
+.sysIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex: none;
+  color: white !important;
+  box-shadow:
+    0 1px 2px #18273919,
+    inset 0 1px 1px #ffffff55,
+    inset 0 -1px 2px #0001;
+  background-image: linear-gradient(#ffffff12, transparent);
+}
+.p6 .prefWindow .sysSide .sysIcon svg,
+.genVeil9 .settings9 .sysSide .sysIcon svg,
+.sysIcon svg {
+  color: white;
+  width: 16px;
+  height: 16px;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.p6 .prefWindow .sysSide button.gatewayLink > svg {
+  margin-left: auto;
+  width: 14px;
+  height: 14px;
+  color: var(--quiet9);
+  background: none;
+  padding: 0;
+}
+.sysHeading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 133px;
+  border-radius: 13px;
+  background: var(--sys-row);
+  margin-bottom: 14px;
+}
+.sysIcon.big {
+  width: 51px;
+  height: 51px;
+  border-radius: 12px;
+  box-shadow:
+    0 3px 5px #0002,
+    inset 0 1px 2px #fff6;
+}
+.sysIcon.big svg {
+  width: 39px;
+  height: 39px;
+}
+.sysHeading strong {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+.sysLinks {
+  background: var(--sys-row);
+  border-radius: 13px;
+  overflow: hidden;
+  margin: 0 0 14px;
+}
+.p6.veil .prefWindow .prefMain .sysLinks button:not(.save, .active, .close6, [aria-label]) {
+  margin: 0;
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-start;
+  position: relative;
+  padding: 0 15px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 0;
+  height: 52px;
+}
+.sysLinks button > svg {
+  color: #aaaeb4;
+  margin-left: auto;
+  width: 16px;
+}
+.sysLinks button + button:before {
+  position: absolute;
+  content: '';
+  height: 1px;
+  background: var(--sys-hair);
+  top: 0;
+  left: 14px;
+  right: 14px;
+}
+.p6.veil .prefWindow .prefMain .sysLinks button:hover {
+  background: var(--fill9) !important;
+}
+.p6 .prefWindow .prefMain[data-search='false'] > h3,
+.genVeil9 .settingsContent9 h4 {
+  display: none;
+}
+.p6 .prefWindow .prefMain > label,
+.genVeil9 .settings9 .settingsContent9 :is(label, .line, details, .balance9) {
+  background: var(--sys-row);
+  border-color: var(--sys-hair);
+  color: var(--sys-title);
+  min-height: 50px;
+  font-size: 14px;
+}
+.p6 .prefWindow .prefMain label input:not([type='checkbox'], [type='color'], [type='range']),
+.genVeil9 .settings9 .settingsContent9 input:not([type='checkbox'], [type='range']),
+.genVeil9 .settings9 .settingsContent9 select,
+.p6 .prefWindow .prefMain select {
+  background: var(--sys-pane);
+  font-size: 13px;
+  border-radius: 8px;
+}
+.genVeil9 .settings9 .settingsContent9 fieldset:first-child > .line:first-of-type {
+  min-height: 0;
+}
+.genVeil9 .settingsContent9 .meter,
+.genVeil9 .settingsContent9 .meter :is(.scrub, .readout, input, button) {
+  color: var(--sys-title);
+  background-color: var(--sys-row);
+}
+.genVeil9 .settings9 .settingsContent9 .balance9 {
+  color: var(--ok9);
+}
+.night #quota-slot .quotaFace {
+  color: #edf0f5;
+}
+.p6 .prefMain .themes .swatch {
+  height: 75px;
+}
+@media (max-height: 740px) {
+  .p6.veil .prefWindow .prefMain,
+  .genVeil9 .settings9 .settingsContent9 {
+    padding-top: 18px;
+  }
+  .sysHeading {
+    min-height: 100px;
+    gap: 6px;
+  }
+  .sysHeading strong {
+    font-size: 18px;
+  }
+  .sysLinks button {
+    height: 44px !important;
+  }
+}
+
+.p6 .prefWindow .sysSide .sysLink .sysIcon svg,
+.genVeil9 .window9 .sysSide .sysLink .sysIcon svg {
+  background: transparent;
+  padding: 0;
+  color: white;
+}
+.genVeil9 .settings9 .settingsContent9 fieldset:first-child > .line:first-of-type {
+  padding: 3px 4px;
+  border-radius: 9px;
+  margin: 0 0 14px;
+  background: var(--sys-row);
+}
+.genVeil9 .settings9 .settingsContent9 fieldset:first-child > .line:first-of-type button {
+  flex: 1;
+  text-align: center;
+}
+.genVeil9 .settings9 .settingsContent9 label:has(.meter),
+.genVeil9 .settings9 .settingsContent9 .params > .meter {
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+.genVeil9 .settings9 .settingsContent9 fieldset:first-child > label:first-of-type {
+  border-top-left-radius: 11px;
+  border-top-right-radius: 11px;
+}
+.chainDrop .chainList button[aria-selected='true']:hover {
+  background: var(--pick9);
+}
+.chainDrop .chainList button[aria-selected='true'] .chainPic svg {
+  color: var(--blue);
+}
+
+.allPages .pageGrid {
+  min-height: 0;
+  align-content: start;
+  grid-auto-rows: max-content;
+}
+.allPages .pageGrid > button {
+  height: auto;
+  max-height: none;
+  margin: 0;
+  justify-content: flex-start;
+}
+.thumbBox {
+  position: relative;
+  overflow: hidden;
+  contain: paint;
+}
+.thumbBox > .paper.mini {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.allPages .pageGrid > button > .thumbBox {
+  height: auto;
+  min-height: 0;
+  flex: none;
+}
+.artistOptions {
+  margin: 10px 0;
+}
+.artistOptions summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.artistOptions > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 10px 0;
+}
+.artistOptions > div label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+.artistOptions > div :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+}
+
+header button.quietSave,
+header button.quietSave:disabled {
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  box-shadow: none;
+}
+header button.quietSave:enabled:hover {
+  background: var(--tint);
+  opacity: 1;
+}
+
+.fontList .fontRow {
+  display: flex;
+  align-items: center;
+}
+.fontList .fontRow button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.fontList .fontRow button[title] {
+  width: 30px;
+  justify-content: center;
+}
+.fontList label.fontImport {
+  display: block;
+  cursor: pointer;
+  color: var(--blue);
+  padding: 8px;
+}
+.fontImport input[hidden] {
+  display: none;
+}

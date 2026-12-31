@@ -1,0 +1,19 @@
+{
+  "base_revision": 1,
+  "message": "交付月台分镜",
+  "operations": [
+    {
+      "op": "insert_page",
+      "page": {
+        "id": "station", "title": "月台", "width": 832, "height": 1216,
+        "panels": [
+          {"id": "wide", "rect": [0.04, 0.03, 0.92, 0.42], "prompt": "snowy train station"},
+          {"id": "close", "rect": [0.04, 0.46, 0.92, 0.51], "prompt": "red scarf", "negative": "text"}
+        ],
+        "bubbles": [
+          {"id": "dialogue", "center": [0.76, 0.59], "tail": [0.62, 0.71], "text": "还来得及。"}
+        ]
+      }
+    }
+  ]
+}

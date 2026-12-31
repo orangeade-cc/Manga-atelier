@@ -1,0 +1,31 @@
+{
+  "base_revision": 2,
+  "message": "保存单格生成记录",
+  "operations": [
+    {
+      "op": "set_panel_art",
+      "page_id": "station",
+      "panel_id": "wide",
+      "selected": {
+        "image": "station.png",
+        "generation": {
+          "model": "nai-diffusion-5-full",
+          "seed": 123456,
+          "width": 1216,
+          "height": 832,
+          "steps": 28,
+          "scale": 5,
+          "sampler": "k_euler_ancestral",
+          "prompt": "snowy train station",
+          "negative": "",
+          "local_prompt": "snowy train station",
+          "local_negative": "",
+          "anchors": [],
+          "reference": null,
+          "strength": 0.6
+        }
+      },
+      "candidates": []
+    }
+  ]
+}

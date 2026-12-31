@@ -1,0 +1,17 @@
+.playwright-cli/
+output/
+node_modules/
+.env*
+target/
+*.log
+Thumbs.db
+*.manga
+*.manga-*
+*.comic.json
+/projects/
+/local-data/
+/local-cache/
+.trash/
+/desktop/gen/
+/ui/dist/
+/ui/public/sample.png

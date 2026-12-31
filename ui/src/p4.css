@@ -1,0 +1,186 @@
+.viewDesk.toon {
+  display: block;
+  position: relative;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #cfd3d9;
+  overflow-anchor: auto;
+}
+.toonSheet {
+  margin: 0 auto;
+  position: relative;
+  background: #f9f9fa;
+  min-height: 1px;
+}
+.toonSheet .surface {
+  box-shadow: none;
+}
+.toon.inBrush .toonSheet.highlighted:after {
+  content: '';
+  inset: 0;
+  position: absolute;
+  box-shadow: inset 0 0 0 2px #167aff;
+  pointer-events: none;
+}
+.viewerTools {
+  flex-wrap: nowrap;
+}
+.viewerTools b {
+  min-width: 0;
+  max-width: 28%;
+}
+.viewerActions {
+  min-height: 35px;
+}
+.folderStrip select {
+  padding: 5px 8px;
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: white;
+}
+.context {
+  position: fixed;
+  z-index: 60;
+  border-radius: 10px;
+  background: white;
+  padding: 5px;
+  width: 184px;
+  box-shadow:
+    0 6px 22px #20263830,
+    0 0 0 1px #20263815;
+}
+.context button {
+  display: flex;
+  justify-content: start;
+  gap: 12px;
+  padding-inline: 10px;
+  width: 100%;
+  min-height: 31px;
+}
+.context button:not(:disabled):hover {
+  background: var(--blue);
+  color: white;
+}
+.context .danger {
+  color: #ce3835;
+}
+aside .addSpeech.editTools {
+  gap: 3px;
+  padding: 6px 9px;
+  flex-wrap: wrap;
+}
+.editTools button,
+.editTools button:first-child,
+.editTools .sticker {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 4px;
+  font-size: 11px;
+  box-shadow: none;
+}
+.editTools button:last-child {
+  min-width: 26px;
+}
+.editTools .lucide {
+  width: 18px;
+  height: 18px;
+}
+.speechHead {
+  max-height: 31%;
+}
+.speechList {
+  max-height: 83px;
+}
+.speechList button span {
+  min-width: 0;
+}
+.properties .words .line b {
+  white-space: nowrap;
+}
+.matches button {
+  min-height: 25px;
+}
+.letter [data-rotate] {
+  pointer-events: all;
+}
+
+.viewDesk.toon:not(.inBrush) .toonSheet {
+  pointer-events: auto !important;
+}
+.viewDesk.toon .toonSheet .surface canvas {
+  display: block;
+}
+.materials > .line {
+  flex-wrap: wrap;
+}
+.materials > .line input[placeholder] {
+  flex: 1;
+  max-width: 170px;
+}
+.viewerTools > button {
+  padding-inline: 6px;
+}
+.viewerActions > .meter {
+  min-width: 160px;
+}
+.viewerActions {
+  flex-wrap: wrap;
+}
+.viewer .toonSheet {
+  overflow-anchor: auto;
+}
+[data-rotate] {
+  filter: drop-shadow(0 1px 3px #12244336);
+}
+.tabs button {
+  flex: 1;
+}
+.properties .meter.showRange {
+  padding-block: 3px;
+}
+.properties .row button {
+  flex: none;
+}
+
+.fontAdjust {
+  display: flex;
+  gap: 5px;
+  align-items: flex-start;
+}
+.fontAdjust > div:last-child {
+  display: flex;
+  gap: 2px;
+}
+.fontAdjust button {
+  font-weight: 600;
+  font-size: 13px;
+}
+.fontAdjust .meter {
+  min-width: 0;
+}
+.matches.promptPopup {
+  position: fixed;
+  z-index: 99;
+  font-size: 13px;
+}
+.promptPopup button {
+  font-size: 13px;
+  min-height: 27px;
+  padding: 4px 7px;
+}
+.promptPopup button small {
+  font-size: 12px;
+}
+.editTools .sticker {
+  min-width: 40px;
+}
+.viewer:has(.viewerActions button.save:disabled) .toonSheet {
+  user-select: none;
+}

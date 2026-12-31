@@ -1,0 +1,279 @@
+{
+  "base_revision": 1,
+  "message": "三页示例分镜",
+  "operations": [
+    {
+      "op": "insert_page",
+      "page": {
+        "id": "station",
+        "title": "回望",
+        "width": 832,
+        "height": 1216,
+        "panels": [
+          {
+            "id": "wide",
+            "rect": [
+              0.04,
+              0.03,
+              0.92,
+              0.28
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.004,
+              0.494,
+              0.325
+            ],
+            "prompt": "snow-covered station, train arriving, mountain landscape",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "left",
+            "rect": [
+              0.04,
+              0.32,
+              0.39,
+              0.27
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.33733,
+              0.494,
+              0.325
+            ],
+            "prompt": "close-up, gloved hands, train ticket",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "close",
+            "rect": [
+              0.445,
+              0.32,
+              0.515,
+              0.27
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.503,
+              0.004,
+              0.494,
+              0.325
+            ],
+            "prompt": "looking up, windblown black hair, red scarf",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "portrait",
+            "rect": [
+              0.04,
+              0.6,
+              0.92,
+              0.37
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.503,
+              0.33733,
+              0.494,
+              0.325
+            ],
+            "prompt": "looking back over shoulder, red scarf, falling snow",
+            "negative": "blurry, watermark, text"
+          }
+        ],
+        "bubbles": [
+          {
+            "id": "dialogue",
+            "text": "你也在等车吗？",
+            "center": [
+              0.83,
+              0.76
+            ],
+            "tail": [
+              0.66,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "insert_page",
+      "page": {
+        "id": "clock",
+        "title": "最后一班车",
+        "width": 832,
+        "height": 1216,
+        "panels": [
+          {
+            "id": "wide",
+            "rect": [
+              0.04,
+              0.03,
+              0.92,
+              0.33
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.67067,
+              0.494,
+              0.325
+            ],
+            "prompt": "station clock, train tracks",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "left",
+            "rect": [
+              0.04,
+              0.37,
+              0.92,
+              0.25
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.33733,
+              0.494,
+              0.325
+            ],
+            "prompt": "close-up, gloved hands, train ticket",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "close",
+            "rect": [
+              0.04,
+              0.63,
+              0.92,
+              0.34
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.503,
+              0.67067,
+              0.494,
+              0.325
+            ],
+            "prompt": "back view, platform, winter coat",
+            "negative": "blurry, watermark, text"
+          }
+        ],
+        "bubbles": [
+          {
+            "id": "dialogue",
+            "text": "下一班快到了。",
+            "center": [
+              0.83,
+              0.76
+            ],
+            "tail": [
+              0.66,
+              0.8
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "op": "insert_page",
+      "page": {
+        "id": "train",
+        "title": "出发",
+        "width": 832,
+        "height": 1216,
+        "panels": [
+          {
+            "id": "wide",
+            "rect": [
+              0.04,
+              0.03,
+              0.92,
+              0.28
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.503,
+              0.004,
+              0.494,
+              0.325
+            ],
+            "prompt": "looking up, windblown black hair, red scarf",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "left",
+            "rect": [
+              0.04,
+              0.32,
+              0.39,
+              0.27
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.67067,
+              0.494,
+              0.325
+            ],
+            "prompt": "station clock, train tracks",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "close",
+            "rect": [
+              0.445,
+              0.32,
+              0.515,
+              0.27
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.503,
+              0.67067,
+              0.494,
+              0.325
+            ],
+            "prompt": "back view, platform, winter coat",
+            "negative": "blurry, watermark, text"
+          },
+          {
+            "id": "portrait",
+            "rect": [
+              0.04,
+              0.6,
+              0.92,
+              0.37
+            ],
+            "image": "snow.png",
+            "crop": [
+              0.003,
+              0.004,
+              0.494,
+              0.325
+            ],
+            "prompt": "snow-covered station, train arriving, mountain landscape",
+            "negative": "blurry, watermark, text"
+          }
+        ],
+        "bubbles": [
+          {
+            "id": "dialogue",
+            "text": "明年再见。",
+            "center": [
+              0.83,
+              0.76
+            ],
+            "tail": [
+              0.66,
+              0.8
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

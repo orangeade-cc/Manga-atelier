@@ -1,0 +1,196 @@
+#quota-slot {
+  flex: none;
+  margin-right: -6px;
+}
+#quota-slot:empty {
+  display: none;
+}
+.quotaRing {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+#quota-slot .quotaFace {
+  height: 34px;
+  width: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  position: relative;
+  cursor: pointer;
+  color: var(--ink);
+}
+#quota-slot .quotaFace:hover,
+#quota-slot .quotaFace:focus-visible {
+  background: color-mix(in srgb, var(--quota) 10%, transparent);
+}
+#quota-slot .quotaFace svg {
+  position: absolute;
+  inset: 0;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+}
+.quotaFace circle:last-child {
+  transition:
+    stroke-dasharray 0.3s,
+    stroke 0.3s;
+}
+#quota-slot .quotaFace span {
+  font: 600 12px 'Segoe UI';
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.25px;
+}
+#quota-info {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: -4px;
+  z-index: 55;
+  width: 216px;
+  padding: 12px 15px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 28px #16253522;
+  font-size: 13px;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(-3px);
+  transition:
+    opacity 0.12s,
+    transform 0.12s,
+    visibility 0.12s;
+}
+#quota-info::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
+}
+.quotaRing:hover #quota-info,
+.quotaRing:focus-within #quota-info {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+}
+#quota-info > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  padding: 3px 0;
+}
+#quota-info .percent {
+  color: var(--quota);
+  font-size: 21px;
+}
+#quota-info .syncNote {
+  font-size: 11px;
+  margin-top: 7px;
+  border-top: 1px solid var(--edge);
+  padding-top: 8px;
+  color: var(--muted);
+}
+#quota-info svg {
+  height: 14px;
+  width: 14px;
+  color: var(--muted);
+}
+.runHud progress {
+  appearance: none;
+}
+.runHud progress::-webkit-progress-bar {
+  background: #8295a72b;
+}
+#run-slot {
+  position: absolute;
+  z-index: 15;
+  right: 13px;
+  top: 54px;
+  max-width: calc(100% - 26px);
+}
+.runHud {
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  box-shadow: 0 4px 20px #15274425;
+  display: flex;
+  align-items: center;
+  position: relative;
+  overflow: hidden;
+  max-width: 100%;
+  padding: 3px;
+}
+#run-slot button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  height: auto;
+  text-align: left;
+  min-width: 0;
+}
+#run-slot button span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  max-width: 340px;
+}
+.runHud b,
+.runHud small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.runHud svg {
+  width: 18px;
+  height: 18px;
+  color: var(--blue);
+}
+.runHud.failed button:first-child svg,
+.runHud.failed button:first-child small {
+  color: #c7453b;
+}
+.runHud.finished svg {
+  color: #13966e;
+}
+.runHud progress {
+  position: absolute;
+  bottom: 0;
+  height: 3px;
+  left: 0;
+}
+.runHud progress::-webkit-progress-value {
+  background: var(--blue);
+}
+.spinning {
+  animation: quotaSpin 1.05s linear infinite;
+}
+@keyframes quotaSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.night #quota-info,
+.night .runHud {
+  background: #262c35;
+  color: #e3e8f4;
+}
+
+.night .runHud.failed button:first-child small {
+  color: #ff948a;
+}
+.page small[data-phase='生成中'] {
+  color: var(--blue);
+  font-weight: 600;
+}
+.page small[data-phase='失败'] {
+  color: #c84639;
+}
+.page small[data-phase='完成'] {
+  color: #108159;
+}
