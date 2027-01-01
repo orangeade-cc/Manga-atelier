@@ -66,7 +66,7 @@ pub(super) struct Tools {
     pub(super) framing: bool,
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
-    navigator: Option<FrameStrip>,
+
     seek: Option<usize>,
     pick_drag: Option<(f32, f32)>,
     at_end: bool,
@@ -115,7 +115,7 @@ impl Default for Tools {
             framing: false,
             image_drag: None,
             thumbs: Default::default(),
-            navigator: None,
+
             seek: None,
             pick_drag: None,
             at_end: false,
@@ -147,51 +147,9 @@ impl Default for Tools {
         }
     }
 }
-struct FrameStrip {
-    page: String,
-    generation: u64,
-    icons: Vec<Option<cpui::Bitmap>>,
-}
 
-impl FrameStrip {
-    // Sample the existing thumbnail. The inspector never opens another source image.
-    fn new(ed: &Editor, image: &atelier_native_lab::Preview) -> Self {
-        let (w, h) = (image.width() as f64, image.height() as f64);
-        let icons = ed
-            .page()
-            .panels
-            .iter()
-            .take(6)
-            .map(|p| {
-                let [x, y, width, height] = p.rect;
-                let side = (width * w).min(height * h);
-                if side < 2. {
-                    return None;
-                }
-                let left = w * (x + width / 2.) - side / 2.;
-                let top = h * (y + height / 2.) - side / 2.;
-                let mut pixels = Vec::with_capacity(48 * 48 * 4);
-                for row in 0..48 {
-                    for col in 0..48 {
-                        let u = (left + side * (col as f64 + 0.5) / 48.).clamp(0., w - 1.) as usize;
-                        let v = (top + side * (row as f64 + 0.5) / 48.).clamp(0., h - 1.) as usize;
-                        let i = (v * image.width() as usize + u) * 4;
-                        pixels.extend_from_slice(&image.data()[i..i + 4]);
-                    }
-                }
-                cpui::Bitmap::from_rgba(48, 48, pixels)
-            })
-            .collect();
-        Self {
-            page: ed.page().id.clone(),
-            generation: ed.generation,
-            icons,
-        }
-    }
-}
 impl Tools {
     pub(super) fn clear_thumbs(&mut self) {
-        self.navigator = None;
         self.thumbs.clear();
         self.guide_layer = None;
     }
@@ -595,7 +553,7 @@ impl Tools {
             self.rail_grip = None;
             return false;
         };
-        let h = ui.window_size().1;
+        let h = ui.window_size().1 - 68.;
         let over = hover && x >= 0. && x < v.rail - 4. && y >= 94.;
         let start = v.first_row(n);
         let max = n.saturating_sub(v.rows);
@@ -804,17 +762,7 @@ impl Tools {
     }
     pub fn refresh(&mut self, ed: &Editor, cache: &Stream) {
         let i = ed.view.index;
-        if self.mode == Mode::Frames
-            && !ed.view.overview
-            && (2..=6).contains(&ed.page().panels.len())
-            && self
-                .navigator
-                .as_ref()
-                .is_none_or(|v| v.page != ed.page().id || v.generation != ed.generation)
-            && let Some(image) = cache.get(i, true)
-        {
-            self.navigator = Some(FrameStrip::new(ed, image));
-        }
+
         let guide = self.mode == Mode::Frames
             && ed.page().whole
             && ed.page().guide.unwrap_or_default() > 0.
@@ -986,8 +934,8 @@ impl Tools {
                 Err(e) => e.to_string(),
             }
         }
-        if ui.button("保存手动版本").w_fill().clicked() && ed.checkpoint() {
-            self.notice = format!("已保留 r{}", ed.revision)
+        if ui.button("版本与精简归档").w_fill().clicked() {
+            ui.open_dialog("versions");
         }
     }
     pub fn switch(&mut self, ed: &mut Editor, m: Mode) {
@@ -1277,7 +1225,15 @@ fn actor_inspector(
         if ui.button("角色").small().icon(Icon::Plus).ghost().clicked() {
             studio.add_role(ed, spec::recipe());
         }
-        let lib = ui.button("角色库").small().response();
+    });
+    ui.row().w_fill().items_center().children(|ui| {
+        let lib = ui
+            .button(format!("个人角色库 · {}", studio.prefs.roles.len()))
+            .icon(Icon::Folders)
+            .ghost()
+            .small()
+            .response();
+        ui.text("").w_fill();
         ui.popover(&lib).children(|ui| {
             ui.column().w(231).gap(4).children(|ui| {
                 ui.scroll()
@@ -1301,28 +1257,27 @@ fn actor_inspector(
         return;
     }
     studio.role = studio.role.min(count - 1);
-    if count > 1 {
-        for (row, group) in panel.anchors.chunks(3).enumerate() {
-            ui.segmented(&mut studio.role)
-                .small()
-                .w_fill()
-                .children(|g| {
-                    for (col, a) in group.iter().enumerate() {
-                        let no = row * 3 + col;
-                        let name = a
-                            .role
-                            .name
-                            .chars()
-                            .take(if group.len() == 3 { 3 } else { 5 })
-                            .collect::<String>();
-                        g.item(
-                            no,
-                            format!("{}  {name}{}", no + 1, if a.enabled { "" } else { " · 停" }),
-                        );
-                    }
-                });
+    ui.flow().w_fill().gap(5).children(|ui| {
+        for (no, a) in panel.anchors.iter().enumerate() {
+            let name = a.role.name.chars().take(8).collect::<String>();
+            let button = ui
+                .button(format!(
+                    "{} {name}{}",
+                    no + 1,
+                    if a.enabled { "" } else { " · 停" }
+                ))
+                .small();
+            if (if studio.role == no {
+                button.primary()
+            } else {
+                button
+            })
+            .clicked()
+            {
+                studio.role = no;
+            }
         }
-    }
+    });
     let k = studio.role;
     let a = &panel.anchors[k];
     let mut actor = a.clone();
@@ -1335,15 +1290,18 @@ fn actor_inspector(
                 .w_fill()
                 .response()
                 .focused();
-            let enabled = ui.switch(&mut actor.enabled, "").response();
-            ui.tooltip(
-                &enabled,
-                if actor.enabled {
-                    "停用角色"
-                } else {
-                    "启用角色"
-                },
-            );
+            let toggle = ui
+                .button(if actor.enabled { "启用" } else { "停用" })
+                .small();
+            if (if actor.enabled {
+                toggle.primary()
+            } else {
+                toggle
+            })
+            .clicked()
+            {
+                actor.enabled = !actor.enabled;
+            }
             if mini(
                 ui,
                 "收藏到角色库",
@@ -1356,6 +1314,8 @@ fn actor_inspector(
                 remove = true
             }
         });
+        ui.text("角色描述").font_semibold();
+
         words(
             ui,
             studio,
@@ -1428,23 +1388,9 @@ fn frames(
     let i = ed.view.index;
     let mut whole = ed.page().whole;
     ui.row().w_fill().gap(2).items_center().children(|ui| {
-        if !whole {
-            if super::mini(ui, "添加画格", Icon::Plus, false) {
-                ed.add_frame(false)
-            }
-            if super::mini(ui, "复制格", Icon::Files, ed.panel().is_none()) {
-                ed.add_frame(true)
-            }
-            if super::mini(ui, "删除格", Icon::Trash, ed.panel().is_none()) {
-                ed.delete_frame()
-            }
-            ui.text("").w_fill();
-        } else {
-            ui.text("").w_fill();
-        }
         if ui.segmented(&mut whole).small().children(|g| {
             g.item(false, "逐格");
-            g.item(true, "整页");
+            g.item(true, "AI 整页");
         }) {
             tools.pan_image = false;
             tools.guide_mode = 0;
@@ -1489,82 +1435,6 @@ fn frames(
                 });
         } else {
             tools.guide_mode = 0
-        }
-    }
-    {
-        let total = ed.page().panels.len();
-        let filled = ed
-            .page()
-            .panels
-            .iter()
-            .filter(|p| p.image.is_some())
-            .count();
-        let side = studio
-            .prefs
-            .sidebar
-            .unwrap_or(if ui.window_size().0 >= 1300. {
-                398.
-            } else if ui.window_size().0 >= 1150. {
-                352.
-            } else {
-                304.
-            });
-        let show_images = (2..=6).contains(&total) && side >= 36. + total as f32 * 55.;
-        let icons = tools
-            .navigator
-            .as_ref()
-            .filter(|v| v.page == ed.page().id && v.generation == ed.generation);
-        for start in (0..total).step_by(6) {
-            ui.row().w_fill().gap(4).items_center().children(|ui| {
-                if !show_images {
-                    ui.text(if start == 0 { "画格" } else { "" }).muted().w(30);
-                }
-                for k in start..(start + 6).min(total) {
-                    let panel = &ed.page().panels[k];
-                    let missing = !ed.page().whole && panel.image.is_none();
-                    let button = if show_images {
-                        let button = ui.button(k + 1).w_fill().icon_size(24).icon_gap(4);
-                        if missing {
-                            button.icon(Icon::Image).icon_size(16)
-                        } else if let Some(img) =
-                            icons.and_then(|v| v.icons.get(k)).and_then(Option::as_ref)
-                        {
-                            button.icon(img)
-                        } else {
-                            button
-                        }
-                    } else {
-                        ui.button(format!("{:02}", k + 1)).w(32).small()
-                    };
-                    let r = if ed.view.active == k {
-                        button.primary()
-                    } else if missing {
-                        button.outline()
-                    } else {
-                        button
-                    }
-                    .response();
-                    let status = if ed.page().whole {
-                        "整页构图".to_owned()
-                    } else if missing {
-                        "缺图".to_owned()
-                    } else {
-                        format!("{} 张", 1 + panel.candidates.len())
-                    };
-                    let prompt = panel.prompt.chars().take(86).collect::<String>();
-                    ui.tooltip(&r, format!("第 {} 格  ·  {status}\n{prompt}", k + 1));
-                    if r.clicked() {
-                        ed.view.active = k;
-                        studio.role = 0;
-                    }
-                }
-                if !show_images && start == 0 && !ed.page().whole && filled < total && total < 6 {
-                    ui.text("").w_fill();
-                    ui.text(format!("缺 {}", total - filled))
-                        .muted()
-                        .text_size(12);
-                }
-            });
         }
     }
 

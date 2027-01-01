@@ -18,6 +18,53 @@ fn detail(j: &Job) -> String {
     )
 }
 impl Studio {
+    pub(crate) fn generation_badge(&self, ui: &mut Ui<'_>, right: f32) {
+        let Some(job) = &self.running else { return };
+        let elapsed = self.started.elapsed().as_secs_f32();
+        let samples = self
+            .log
+            .iter()
+            .filter(|r| r.error.is_none() && r.seconds > 0.2)
+            .take(8)
+            .map(|r| r.seconds)
+            .collect::<Vec<_>>();
+        let mean = if samples.is_empty() {
+            7.
+        } else {
+            samples.iter().sum::<f32>() / samples.len() as f32
+        };
+        let remain = (mean - elapsed).max(0.) + mean * self.queue.len() as f32;
+        let bg = ui.theme().surface;
+        ui.overlay(cpui::Place::At(right - 252., 105.))
+            .w(240)
+            .rounded_md()
+            .bordered()
+            .bg(bg)
+            .p(10)
+            .gap(5)
+            .children(|ui| {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(job.label.chars().take(15).collect::<String>())
+                        .w_fill()
+                        .font_semibold();
+                    ui.text(format!("{elapsed:.0}s")).muted();
+                });
+                ui.progress(Some((elapsed / mean).min(0.96) as f64))
+                    .w_fill();
+                ui.text(if remain > 0. {
+                    format!(
+                        "生成中 · 待处理 {} · 预计还需 {:.0} 秒",
+                        self.queue.len(),
+                        remain.ceil()
+                    )
+                } else {
+                    "生成中 · 等待返回".into()
+                })
+                .text_size(12)
+                .muted();
+            });
+        ui.request_repaint_after(Duration::from_millis(250));
+    }
     pub(super) fn record(
         &mut self,
         j: &Job,

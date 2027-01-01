@@ -200,7 +200,7 @@ impl Window {
             "mask" => self.tools.switch(&mut self.ed, Mode::Mask),
             "export" => self.tools.switch(&mut self.ed, Mode::Export),
             "layer" => self.dock.open = !self.dock.open,
-            "version" => self.studio.section = Section::Versions,
+            "version" => ui.open_dialog("versions"),
             "template" => self.studio.section = Section::Templates,
             "style" | "roles" | "roll" | "batch" | "replace" => {
                 self.tools.switch(&mut self.ed, Mode::Frames);

@@ -22,18 +22,25 @@ pub fn font_sample(name: &str, light: bool) -> Option<image::RgbaImage> {
             .join(file)
     };
     let font = FontVec::try_from_vec(fs::read(path).ok()?).ok()?;
-    let mut img = image::RgbaImage::new(252, 50);
+    let mut img = image::RgbaImage::new(156, 48);
     let gray = if light { 243 } else { 31 };
-    let sample = if font.glyph_id('春').0 == 0 {
-        "Manga Aa"
+    let fallback = if font.glyph_id('文').0 == 0 {
+        std::env::var_os("WINDIR")
+            .and_then(|root| fs::read(PathBuf::from(root).join("Fonts/msyh.ttc")).ok())
+            .and_then(|bytes| FontVec::try_from_vec(bytes).ok())
     } else {
-        "春日物语Aa"
+        None
     };
-    for (i, ch) in sample.chars().enumerate() {
-        if let Some(g) = font.outline_glyph(font.glyph_id(ch).with_scale(48.)) {
+    for (i, ch) in "文字Aa".chars().enumerate() {
+        let face = if font.glyph_id(ch).0 == 0 {
+            fallback.as_ref().unwrap_or(&font)
+        } else {
+            &font
+        };
+        if let Some(g) = face.outline_glyph(face.glyph_id(ch).with_scale(42.)) {
             let bounds = g.px_bounds();
             g.draw(|x, y, a| {
-                let px = x as i32 + (i * 41) as i32 + ((40. - bounds.width()) / 2.) as i32;
+                let px = x as i32 + (i * 38) as i32 + ((38. - bounds.width()) / 2.) as i32;
                 let py = y as i32 + 39 + bounds.min.y as i32;
                 if let Some(p) = img.get_pixel_mut_checked(px as u32, py as u32) {
                     *p = image::Rgba([gray, gray, gray, (a * 255.) as u8]);

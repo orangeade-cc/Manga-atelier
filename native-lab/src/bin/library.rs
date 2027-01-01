@@ -166,34 +166,7 @@ impl Studio {
                     self.section = Section::Main
                 }
             }
-            Section::Versions => {
-                ui.heading("版本");
-                if ui.button("保存当前版本").primary().clicked() {
-                    ed.checkpoint();
-                }
-                if let Ok(history) = ed.history() {
-                    let revision = ed.revision;
-                    for h in history.into_iter().filter(|h| h.revision != revision) {
-                        if ui
-                            .button(format!("r{}  {}", h.revision, h.message))
-                            .w_fill()
-                            .clicked()
-                        {
-                            self.restore = Some(h.revision)
-                        }
-                        if self.restore == Some(h.revision)
-                            && ui
-                                .button("保留当前版本并恢复")
-                                .disabled(self.busy())
-                                .clicked()
-                        {
-                            ed.restore(h.revision);
-                            self.restore = None;
-                            self.section = Section::Main;
-                        }
-                    }
-                }
-            }
+
             _ => {}
         }
     }

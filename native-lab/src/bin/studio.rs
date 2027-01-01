@@ -25,7 +25,7 @@ pub struct Preferences {
     pub auto_agent: bool,
     pub reconnect: bool,
     pub translate: bool,
-    pub bing: bool,
+
     pub language_initialized: bool,
     pub online_tags: bool,
     pub picks: Option<f32>,
@@ -197,7 +197,7 @@ pub enum Section {
     Templates,
 
     Fonts,
-    Versions,
+
     Roles,
 }
 struct Reply {
@@ -231,6 +231,11 @@ pub struct Studio {
     url: String,
     secret: String,
     quota: Value,
+    pub(super) synced: Option<String>,
+    pub(super) quota_hover: bool,
+    pub(super) version_name: String,
+    pub(super) page_title: String,
+    pub(super) page_size: [u32; 2],
     count: usize,
     queue: VecDeque<Job>,
     running: Option<Job>,
@@ -286,6 +291,11 @@ impl Default for Studio {
             message: String::new(),
             secret: String::new(),
             quota: Value::Null,
+            synced: None,
+            quota_hover: false,
+            version_name: String::new(),
+            page_title: String::new(),
+            page_size: [832, 1216],
             count: 1,
             queue: VecDeque::new(),
             running: None,
@@ -562,7 +572,10 @@ impl Studio {
             };
             if let Some(reply) = reply {
                 self.rx = None;
-                self.quota = reply.quota;
+                if !reply.quota.is_null() {
+                    self.synced = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+                    self.quota = reply.quota;
+                }
                 let job = self.running.take();
                 let label = job.as_ref().map(|j| j.label.as_str()).unwrap_or("渠道");
                 match reply.result {
@@ -717,33 +730,87 @@ impl Studio {
             self.quota["capacity"].as_f64()?,
         ))
     }
-    pub fn bar(&mut self, ui: &mut Ui<'_>, footer: bool) {
-        if self.section == Section::Queue {
-            return;
+    pub(super) fn opus(&self) -> bool {
+        self.quota["opus"] == true
+    }
+    pub(super) fn quota_popup(&mut self, ui: &mut Ui<'_>, q: &cpui::Response) {
+        let r = q.rect();
+        let x = r.x.max(6.);
+        let y = r.y + r.h + 5.;
+        self.quota_hover = q.hovered()
+            || self.quota_hover
+                && ui
+                    .pointer()
+                    .is_some_and(|(u, v)| u >= x - 4. && u < x + 244. && v >= r.y && v < y + 186.);
+        let mut refresh = q.clicked();
+        if self.quota_hover && !ui.is_dialog_open("preferences") {
+            let bg = ui.theme().surface;
+            ui.overlay(cpui::Place::At(x, y))
+                .w(240)
+                .p(13)
+                .gap(11)
+                .rounded_lg()
+                .bordered()
+                .bg(bg)
+                .children(|ui| {
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.heading("Opus 免费额度").w_fill();
+                        refresh |= mini(ui, "刷新额度", Icon::Redo, self.busy());
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        let n = self.allowance().map(|v| v.0);
+                        ui.text(n.map_or("未同步".into(), |v| format!("{v:.1}%")))
+                            .text_size(20)
+                            .font_semibold()
+                            .text_color(Color::hex(if self.opus() { 0x0b9979 } else { 0xd34f48 }))
+                            .w_fill();
+                        if let Some(v) = n {
+                            ui.text(if self.opus() {
+                                format!("约 {:.0} 张", v * 17.3)
+                            } else {
+                                "不可用".into()
+                            });
+                        }
+                    });
+                    ui.row().w_fill().children(|ui| {
+                        ui.text(if self.quota["wallet"] == true {
+                            "成员钱包"
+                        } else {
+                            "Anlas"
+                        })
+                        .w_fill();
+                        ui.text(
+                            self.quota["balance"]
+                                .as_u64()
+                                .map_or("—".into(), |n| n.to_string()),
+                        )
+                        .font_semibold();
+                    });
+                    ui.separator();
+                    ui.text(if self.rx.is_some() && self.running.is_none() {
+                        "同步中…".to_owned()
+                    } else if let Some(t) = &self.synced {
+                        format!("上次同步 {t} · 点击刷新")
+                    } else if self.message.is_empty() {
+                        "点击配置渠道".into()
+                    } else {
+                        self.message.clone()
+                    })
+                    .muted()
+                    .text_size(12);
+                });
         }
-        if let Some(job) = &self.running {
-            if footer {
-                return;
+        if refresh && !self.busy() {
+            if !self.prefs.reconnect {
+                self.options = 0;
+                ui.open_dialog("preferences");
+            } else {
+                self.dispatch(None, PathBuf::new(), String::new());
             }
-            ui.text(format!(
-                "{} · 生成中 {}s",
-                job.label,
-                self.started.elapsed().as_secs()
-            ))
-            .muted();
-        } else if !self.message.is_empty() {
-            ui.text(&self.message).muted();
         }
     }
+
     pub fn actions(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
-        if let Some(j) = &self.running {
-            ui.row().items_center().gap(8).w_fill().children(|ui| {
-                ui.text(&j.label).font_semibold();
-                ui.progress(None).w_fill();
-                ui.text(format!("{:.1} s", self.started.elapsed().as_secs_f32()))
-                    .muted();
-            });
-        }
         ui.row().w_fill().items_center().gap(6).children(|ui| {
             let current = ed
                 .page()

@@ -16,7 +16,7 @@ pub struct Hints {
     accept: bool,
     text: String,
     focused: bool,
-    online: (bool, bool, bool),
+    online: (bool, bool),
     at: Option<Instant>,
     pending: Option<Receiver<Matches>>,
     result: Matches,
@@ -81,8 +81,7 @@ impl Hints {
         }
         let (range, query) = completion(text, self.caret);
         let online = prefs.translate;
-        let bing = prefs.bing;
-        let settings = (online, prefs.online_tags, bing);
+        let settings = (online, prefs.online_tags);
         if focused && !self.focused {
             self.result.suggestions.clear();
             self.at = Some(Instant::now());
@@ -157,8 +156,7 @@ impl Hints {
                         .collect();
                     if !missing.is_empty()
                         && let Ok(rt) = manga_nai::runtime()
-                        && let Ok(rows) = rt.block_on(tags::translate_with(
-                            bing,
+                        && let Ok(rows) = rt.block_on(tags::translate_terms(
                             &missing
                                 .iter()
                                 .map(|(_, t)| (*t).clone())

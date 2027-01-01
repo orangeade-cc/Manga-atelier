@@ -3,6 +3,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Dock {
     pub open: bool,
+    filter: Option<usize>,
+    last_class: usize,
     pub(super) jump: Option<String>,
     pub images: std::collections::HashMap<String, cpui::Bitmap>,
     followed: Option<(String, String, usize)>,
@@ -63,6 +65,7 @@ impl Window {
             self.dock.drag = None;
             self.dock.resize = None;
             self.dock.followed = None;
+            self.dock.filter = None;
             return;
         }
         let ed = &mut self.ed;
@@ -73,10 +76,31 @@ impl Window {
             .collect();
         let mut edit_text = false;
         let mut follow = None;
-        let natural = (312., (88. + ids.len() as f32 * 35.).clamp(136., 490.));
+        let class = |id: &str| match page.bubbles.iter().find(|b| b.id == id) {
+            None => 1,
+            Some(b) if b.sticker.is_some() => 3,
+            Some(_) => 2,
+        };
+        let default = if let Some(b) = ed.selected.and_then(|i| page.bubbles.get(i)) {
+            class(&b.id)
+        } else if page.whole {
+            0
+        } else {
+            1
+        };
+        if self.dock.last_class != default && self.dock.filter != Some(0) {
+            self.dock.filter = None;
+        }
+        self.dock.last_class = default;
+        let current = self.dock.filter.unwrap_or(default);
+        let count = ids
+            .iter()
+            .filter(|id| current == 0 || class(id) == current)
+            .count();
+        let natural = (322., (132. + count as f32 * 35.).clamp(232., 515.));
         let (mut width, mut height) = self.studio.prefs.layer_size.unwrap_or(natural);
         width = width.clamp(300., w.max(300.));
-        height = height.clamp(136., (h - 52.).max(136.));
+        height = height.clamp(210., (h - 52.).max(210.));
         let (mut x, mut y) = self
             .studio
             .prefs
@@ -123,7 +147,7 @@ impl Window {
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(4).children(|ui| {
                         let title = ui
-                            .button(format!("图层    ·    {}", ids.len()))
+                            .button("图层")
                             .icon(Icon::Layers)
                             .ghost()
                             .w_fill()
@@ -154,13 +178,38 @@ impl Window {
                             self.dock.open = false;
                         }
                     });
+                    let class = |id: &str| match ed.page().bubbles.iter().find(|b| b.id == id) {
+                        None => 1,
+                        Some(b) if b.sticker.is_some() => 3,
+                        Some(_) => 2,
+                    };
+
+                    let filter = self.dock.filter.get_or_insert(default);
+                    ui.segmented(filter).small().w_fill().children(|g| {
+                        for (i, name) in ["全部", "画格", "文字", "贴图"].iter().enumerate()
+                        {
+                            let n = ids.iter().filter(|id| i == 0 || class(id) == i).count();
+                            g.item(i, format!("{name} {n}"));
+                        }
+                    });
+                    let shown: Vec<_> = ids
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter(|(_, id)| *filter == 0 || class(id) == *filter)
+                        .map(|(k, _)| k)
+                        .collect();
+                    if shown.is_empty() {
+                        ui.text("此页没有这类图层").muted();
+                    }
                     let (_, area) =
                         ui.scroll()
                             .w_fill()
                             .h_fill()
                             .gap(3)
                             .children_with_response(|ui| {
-                                for (k, id) in ids.iter().enumerate().rev() {
+                                for (row, &k) in shown.iter().enumerate() {
+                                    let id = &ids[k];
                                     let page = ed.page();
                                     let bubble = page.bubbles.iter().position(|v| v.id == *id);
                                     let frame = page.panels.iter().position(|v| v.id == *id);
@@ -217,8 +266,7 @@ impl Window {
                                         continue;
                                     };
                                     if active {
-                                        follow =
-                                            Some((page.id.clone(), id.clone(), ids.len() - 1 - k));
+                                        follow = Some((page.id.clone(), id.clone(), row));
                                     }
                                     let asset = if let Some(i) = bubble {
                                         page.bubbles[i].sticker.as_ref().map(|n| (n, None))
@@ -299,11 +347,17 @@ impl Window {
                                                         self.field_epoch += 1;
                                                     }
                                                 } else {
-                                                    ui.text("").w(28);
+                                                    ui.text(format!(
+                                                        "{:02}",
+                                                        frame.unwrap_or_default() + 1
+                                                    ))
+                                                    .muted()
+                                                    .text_size(11)
+                                                    .w(26);
                                                 }
                                                 let button = ui.button(&label);
                                                 let r = if let Some(img) = thumb {
-                                                    button.icon(img).icon_size(24)
+                                                    button.icon(img).icon_size(28)
                                                 } else {
                                                     button.icon(icon).icon_size(15)
                                                 }
@@ -371,16 +425,16 @@ impl Window {
                                                 } else {
                                                     ui.text("").w(55);
                                                 }
+                                                if mini(ui, "上移", Icon::ChevronUp, row == 0) {
+                                                    dest = Some((k, shown[row - 1]))
+                                                }
                                                 if mini(
                                                     ui,
-                                                    "上移",
-                                                    Icon::ChevronUp,
-                                                    k + 1 >= ids.len(),
+                                                    "下移",
+                                                    Icon::ChevronDown,
+                                                    row + 1 == shown.len(),
                                                 ) {
-                                                    dest = Some((k, k + 1))
-                                                }
-                                                if mini(ui, "下移", Icon::ChevronDown, k == 0) {
-                                                    dest = Some((k, k - 1))
+                                                    dest = Some((k, shown[row + 1]))
                                                 }
                                                 if let Some((old, new)) = dest {
                                                     ed.place_layer(&ids[old], new);

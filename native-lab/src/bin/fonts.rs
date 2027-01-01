@@ -17,11 +17,10 @@ impl Fonts {
             cpui::Bitmap::from_rgba(raw.width(), raw.height(), raw.into_raw())
         });
         if let Some(img) = tile {
-            ui.image(img).size(126, 25);
+            ui.image(img).size(65, 20);
         }
     }
     pub fn open(&mut self) {
-        self.samples.clear();
         self.names = media::font_names();
         self.query.clear()
     }

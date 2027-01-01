@@ -15,6 +15,7 @@ mod spec;
 mod studio;
 mod tags;
 mod typeset;
+mod workbench;
 use atelier_native_lab::{editor::Editor, letters::default_style, scene::*, stream::Stream};
 use controls::{Mode, Tools};
 use cpui::IconName as Icon;
@@ -25,22 +26,28 @@ use std::{
 };
 use studio::{Section, Studio};
 const WIDTH: f32 = 304.;
+fn has_tail(s: &manga_core::Shape) -> bool {
+    use manga_core::Shape::*;
+    matches!(
+        s,
+        Soft | Oval | Rounded | Shout | Harsh | Thought | EllipseMind | Polygon
+    )
+}
 fn shape_label(s: &manga_core::Shape) -> &'static str {
     use manga_core::Shape::*;
     match s {
-        Box => "方框",
-        Oval => "对白",
-        Soft => "柔边",
-        Rounded => "圆角",
-        Caption => "旁白",
-        Shout => "喊叫",
-        Harsh => "尖叫",
-        Thought => "思考",
-        EllipseMind => "心声",
-        Polygon => "多边",
-        Concentration => "集中",
-        Strokes => "粗边",
-        DoubleStrokes => "双线",
+        Box | Caption => "旁白方框",
+        Soft => "蓬松对白",
+        Oval => "标准椭圆",
+        Rounded => "圆角方框",
+        Shout => "爆裂吼叫",
+        Harsh => "尖刺震惊",
+        Thought => "思考云朵",
+        EllipseMind => "椭圆独白",
+        Polygon => "锐角多边",
+        Concentration => "意识放射",
+        Strokes => "手绘单线",
+        DoubleStrokes => "心理双线",
         Text => "文字",
     }
 }
@@ -154,12 +161,7 @@ impl Window {
                 }
             }
         }
-        self.studio.bar(
-            ui,
-            self.tools.mode == Mode::Frames
-                && !ed.view.overview
-                && self.studio.section == Section::Main,
-        );
+
         self.studio.decide(ed, ui);
         if self.studio.section != Section::Main {
             self.input = false;
@@ -402,24 +404,31 @@ impl Window {
                                     }
                                 }
                                 ui.scroll()
-                                    .h((fonts.len() as f32 * 60.).min(290.))
+                                    .h((fonts.len() as f32 * 34.).min(270.))
                                     .w_fill()
                                     .children(|ui| {
                                         for name in fonts {
-                                            self.fonts.sample(ui, &name);
-                                            let b = ui.button(&name).small().w_fill();
-                                            if (if style.font.as_deref().unwrap_or("微软雅黑")
-                                                == name
-                                            {
-                                                b.primary()
-                                            } else {
-                                                b.ghost()
-                                            })
-                                            .clicked()
-                                            {
-                                                style.font = Some(name);
-                                                ui.close_popover()
-                                            }
+                                            ui.row().w_fill().items_center().gap(4).children(
+                                                |ui| {
+                                                    self.fonts.sample(ui, &name);
+                                                    let b = ui.button(&name).small().w_fill();
+                                                    if (if style
+                                                        .font
+                                                        .as_deref()
+                                                        .unwrap_or("微软雅黑")
+                                                        == name
+                                                    {
+                                                        b.primary()
+                                                    } else {
+                                                        b.ghost()
+                                                    })
+                                                    .clicked()
+                                                    {
+                                                        style.font = Some(name);
+                                                        ui.close_popover()
+                                                    }
+                                                },
+                                            );
                                         }
                                     });
                                 if ui
@@ -515,7 +524,7 @@ impl Window {
                 });
             ui.row().w_fill().items_center().children(|ui| {
                 ui.text("气泡形状").font_semibold().w_fill();
-                if style.shape != manga_core::Shape::Text {
+                if has_tail(&style.shape) || style.tail && style.shape != manga_core::Shape::Text {
                     ui.switch(&mut style.tail, "尾巴").label_left();
                 }
                 let b = ui.button("纯文字").icon(Icon::Type).small();
@@ -529,7 +538,7 @@ impl Window {
                     style.shape = manga_core::Shape::Text;
                 }
             });
-            for row in self.shapes.chunks(6) {
+            for row in self.shapes.chunks(4) {
                 ui.row().w_fill().gap(5).children(|ui| {
                     for (shape, img) in row {
                         let border = if shape == &style.shape {
@@ -540,7 +549,7 @@ impl Window {
                         let (_, hit) = ui
                             .column()
                             .w_fill()
-                            .h(44)
+                            .h(62)
                             .p(2)
                             .rounded_md()
                             .bg(border)
@@ -553,12 +562,16 @@ impl Window {
                                     .items_center()
                                     .justify_center()
                                     .children(|ui| {
-                                        ui.image(img).size(38, 28);
+                                        ui.image(img).size(43, 29);
+                                        ui.text(shape_label(shape))
+                                            .text_size(11)
+                                            .text_color(Color::hex(0x344358));
                                     });
                             });
                         ui.tooltip(&hit, shape_label(shape));
                         if hit.clicked() {
                             style.shape = shape.clone();
+                            style.tail = has_tail(shape);
                         }
                     }
                 });
@@ -655,6 +668,7 @@ impl Window {
                                     }
                                 });
                             style.shape = shape.clone();
+                            style.tail &= has_tail(shape);
                             ed.add();
                             ed.edit(false, |b| b.style = Some(style));
                             self.field_epoch += 1;
@@ -679,7 +693,9 @@ impl App for Window {
             || ui.is_dialog_open("preferences")
             || ui.is_dialog_open("palette")
             || ui.is_dialog_open("take-info")
-            || ui.is_dialog_open("takes");
+            || ui.is_dialog_open("takes")
+            || ui.is_dialog_open("versions")
+            || ui.is_dialog_open("page-info");
         let side = self
             .studio
             .prefs
@@ -804,8 +820,11 @@ impl App for Window {
         if !settings_open
             && !self.input
             && self.tools.mode == Mode::Mask
-            && ui.input().command
-            && ui.key_pressed(Key::Enter)
+            && self.dock.jump.is_none()
+            && !editing
+            && !self.ed.view.overview
+            && self.studio.section == Section::Main
+            && ((ui.input().command && ui.key_pressed(Key::Enter)) || ui.take_key(Key::Down))
         {
             self.ed.review(manga_core::ReviewState::Passed);
             ui.request_repaint()
@@ -972,140 +991,174 @@ impl App for Window {
             ui.row().w_fill().h_fill().gap(0).children(|ui| {
                 ui.column().w_fill().h_fill().gap(0).children(|ui| {
                     self.toolbar(ui, w - side);
-                    let hit = ui
-                        .custom_area(0, Sizing::FILL, Sizing::FILL)
-                        .opaque()
-                        .response();
-                    if self.overview.open || self.inline.is_some() {
-                        return;
-                    }
-                    if hit.hovered()
-                        && !settings_open
-                        && !ui.input().command
-                        && ui.input().scroll != 0.
-                        && ui.pointer().is_some_and(|(x, _)| x < self.ed.view.rail)
-                    {
-                        let v = &mut self.ed.view;
-                        let n = self.ed.source.book.pages.len();
-                        let start = v.first_row(n);
-                        v.rail_start = Some(
-                            start
-                                .saturating_add_signed(if ui.input().scroll > 0. { 1 } else { -1 })
-                                .min(n.saturating_sub(v.rows)),
-                        );
-                        return;
-                    }
-                    if self.ed.view.overview
-                        && hit.hovered()
-                        && ui.input().scroll != 0.
-                        && !settings_open
-                    {
-                        self.ed
-                            .navigate(Action::Move(if ui.input().scroll > 0. { 1 } else { -1 }));
-                        return;
-                    }
-                    if batch {
-                        if hit.clicked()
+                    let footer = !self.ed.view.overview;
+                    ui.column().w_fill().h_fill().gap(0).children(|ui| {
+                        let hit = ui
+                            .custom_area(0, Sizing::FILL, Sizing::FILL)
+                            .opaque()
+                            .response();
+                        if self.overview.open || self.inline.is_some() {
+                            return;
+                        }
+                        if hit.hovered()
+                            && !settings_open
+                            && !ui.input().command
+                            && ui.input().scroll != 0.
+                            && ui.pointer().is_some_and(|(x, _)| x < self.ed.view.rail)
+                        {
+                            let v = &mut self.ed.view;
+                            let n = self.ed.source.book.pages.len();
+                            let start = v.first_row(n);
+                            v.rail_start = Some(
+                                start
+                                    .saturating_add_signed(if ui.input().scroll > 0. {
+                                        1
+                                    } else {
+                                        -1
+                                    })
+                                    .min(n.saturating_sub(v.rows)),
+                            );
+                            return;
+                        }
+                        if self.ed.view.overview
+                            && hit.hovered()
+                            && ui.input().scroll != 0.
+                            && !settings_open
+                        {
+                            self.ed.navigate(Action::Move(if ui.input().scroll > 0. {
+                                1
+                            } else {
+                                -1
+                            }));
+                            return;
+                        }
+                        if batch {
+                            if hit.clicked()
+                                && let Some((x, y)) = ui.pointer()
+                                && let Some(Action::Goto(i)) = self.ed.view.action_at(x, y)
+                            {
+                                self.studio.toggle_page(self.ed.source.page(i));
+                            }
+                            return;
+                        }
+                        if !settings_open
+                            && self.tools.page_pointer(&mut self.ed, ui, hit.hovered())
+                        {
+                            return;
+                        }
+                        self.context(ui, &hit);
+                        if self.tools.mode == Mode::Edit
+                            && !self.ed.held()
+                            && !ui.input().shift
+                            && !settings_open
+                            && (hit.pressed() && ui.input().pressed || hit.clicked())
                             && let Some((x, y)) = ui.pointer()
-                            && let Some(Action::Goto(i)) = self.ed.view.action_at(x, y)
+                            && let Some(Action::Panel(k)) = self.ed.action_at(x, y)
+                            && !self.ed.grab(x, y)
                         {
-                            self.studio.toggle_page(self.ed.source.page(i));
+                            self.tools.switch(&mut self.ed, Mode::Frames);
+                            self.ed.navigate(Action::Panel(k));
+                            self.studio.section = Section::Main;
+                            self.studio.role = 0;
+                            self.field_epoch += 1;
+                            ui.clear_focus();
+                            ui.request_repaint();
                         }
-                        return;
-                    }
-                    if !settings_open && self.tools.page_pointer(&mut self.ed, ui, hit.hovered()) {
-                        return;
-                    }
-                    self.context(ui, &hit);
-                    if self.tools.mode == Mode::Edit
-                        && hit.double_clicked()
-                        && let Some((x, y)) = ui.pointer()
-                    {
-                        self.ed.end_drag();
-                        if self.ed.grab(x, y)
-                            && let Some(i) = self.ed.selected
-                            && self.ed.page().bubbles[i].sticker.is_none()
+                        if self.tools.mode == Mode::Edit
+                            && hit.double_clicked()
+                            && let Some((x, y)) = ui.pointer()
                         {
-                            self.begin_type(Some((x, y)));
-                        }
-                        self.ed.end_drag();
-                        return;
-                    }
-                    if self.tools.mode == Mode::Edit
-                        && ui.input().shift
-                        && !self.ed.held()
-                        && hit.clicked()
-                        && let Some((x, y)) = ui.pointer()
-                    {
-                        let prev = self.ed.selected;
-                        let group = self.ed.group.clone();
-                        let grabbed = self.ed.grab(x, y);
-                        self.ed.end_drag();
-                        if grabbed && let Some(idx) = self.ed.selected {
-                            self.ed.selected = prev;
-                            self.ed.group = group;
-                            self.ed.select_object(idx, true);
-                        }
-                        return;
-                    }
-                    if self.tools.mode == Mode::Edit
-                        && ui.input().shift
-                        && !self.ed.held()
-                        && hit.pressed()
-                    {
-                        return;
-                    }
-                    if self.tools.mode == Mode::Frames
-                        && (hit.pressed() || hit.clicked())
-                        && !self.tools.anchors(&self.ed).iter().any(|(_, a, b)| {
-                            ui.pointer()
-                                .is_some_and(|(x, y)| (x - a).hypot(y - b) < 11.)
-                        })
-                        && (ui.input().pressed || hit.clicked())
-                        && let Some((x, y)) = ui.pointer()
-                        && self.ed.grab(x, y)
-                    {
-                        self.tools.mode = Mode::Edit;
-                        if !hit.pressed() {
                             self.ed.end_drag();
-                        }
-                        self.field_epoch += 1;
-                        ui.request_repaint();
-                        return;
-                    }
-                    if self
-                        .tools
-                        .anchor_input(&mut self.ed, &mut self.studio, ui, hit.pressed())
-                        || self.tools.pointer(&mut self.ed, ui, hit.pressed())
-                    {
-                        ui.request_repaint();
-                    } else if let Some((x, y)) = ui.pointer() {
-                        if hit.pressed() {
-                            if self.tools.mode == Mode::Edit && !self.ed.held() {
-                                self.ed.grab(x, y);
+                            if self.ed.grab(x, y)
+                                && let Some(i) = self.ed.selected
+                                && self.ed.page().bubbles[i].sticker.is_none()
+                            {
+                                self.begin_type(Some((x, y)));
                             }
-                            self.ed.drag_motion(
-                                x,
-                                y,
-                                self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
-                                ui.input().shift,
-                            );
+                            self.ed.end_drag();
+                            return;
+                        }
+                        if self.tools.mode == Mode::Edit
+                            && ui.input().shift
+                            && !self.ed.held()
+                            && hit.clicked()
+                            && let Some((x, y)) = ui.pointer()
+                        {
+                            let prev = self.ed.selected;
+                            let group = self.ed.group.clone();
+                            let grabbed = self.ed.grab(x, y);
+                            self.ed.end_drag();
+                            if grabbed && let Some(idx) = self.ed.selected {
+                                self.ed.selected = prev;
+                                self.ed.group = group;
+                                self.ed.select_object(idx, true);
+                            }
+                            return;
+                        }
+                        if self.tools.mode == Mode::Edit
+                            && ui.input().shift
+                            && !self.ed.held()
+                            && hit.pressed()
+                        {
+                            return;
+                        }
+                        if self.tools.mode == Mode::Frames
+                            && (hit.pressed() || hit.clicked())
+                            && !self.tools.anchors(&self.ed).iter().any(|(_, a, b)| {
+                                ui.pointer()
+                                    .is_some_and(|(x, y)| (x - a).hypot(y - b) < 11.)
+                            })
+                            && (ui.input().pressed || hit.clicked())
+                            && let Some((x, y)) = ui.pointer()
+                            && self.ed.grab(x, y)
+                        {
+                            self.tools.mode = Mode::Edit;
+                            if !hit.pressed() {
+                                self.ed.end_drag();
+                            }
+                            self.field_epoch += 1;
+                            ui.request_repaint();
+                            return;
+                        }
+                        if self.tools.anchor_input(
+                            &mut self.ed,
+                            &mut self.studio,
+                            ui,
+                            hit.pressed(),
+                        ) || self.tools.pointer(&mut self.ed, ui, hit.pressed())
+                        {
+                            ui.request_repaint();
+                        } else if let Some((x, y)) = ui.pointer() {
+                            if hit.pressed() {
+                                if self.tools.mode == Mode::Edit && !self.ed.held() {
+                                    self.ed.grab(x, y);
+                                }
+                                self.ed.drag_motion(
+                                    x,
+                                    y,
+                                    self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
+                                    ui.input().shift,
+                                );
+                            } else if self.ed.held() {
+                                self.ed.drag_motion(
+                                    x,
+                                    y,
+                                    self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
+                                    ui.input().shift,
+                                );
+                                self.ed.end_drag();
+                            } else if hit.clicked() {
+                                if self.tools.mode != Mode::Edit || !self.ed.grab(x, y) {
+                                    self.ed.select_at(x, y);
+                                }
+                                self.ed.end_drag();
+                            }
                         } else if self.ed.held() {
-                            self.ed.drag_motion(
-                                x,
-                                y,
-                                self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
-                                ui.input().shift,
-                            );
-                            self.ed.end_drag();
-                        } else if hit.clicked() {
-                            if self.tools.mode != Mode::Edit || !self.ed.grab(x, y) {
-                                self.ed.select_at(x, y);
-                            }
-                            self.ed.end_drag();
+                            self.ed.end_drag()
                         }
-                    } else if self.ed.held() {
-                        self.ed.end_drag()
+                    });
+                    if footer {
+                        self.bottom_tools(ui, w - side);
                     }
                 });
                 let bg = ui.theme().background;
@@ -1252,6 +1305,11 @@ impl App for Window {
             self.studio.options = 0;
             ui.open_dialog("preferences");
         }
+        self.versions_dialog(ui);
+        self.page_dialog(ui);
+        if !settings_open {
+            self.studio.generation_badge(ui, w - side);
+        }
         self.palette(ui);
         if !ui.is_dialog_open("palette") {
             self.floating(ui);
@@ -1295,7 +1353,11 @@ impl App for Window {
         } else {
             self.ed.view.job_states.clear()
         }
-        self.ed.view.canvas(&self.ed.source, w - side, h);
+        self.ed.view.canvas(
+            &self.ed.source,
+            w - side,
+            h - if self.ed.view.overview { 0. } else { 68. },
+        );
         if std::mem::take(&mut self.ed.reordered) {
             self.cache = Stream::new(&self.ed.root);
             self.field_epoch += 1;
@@ -1595,7 +1657,7 @@ fn app_icon() -> cpui::Bitmap {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 17")
+    let options = Options::new("Manga Atelier  /  CPUI · 18")
         .icon(app_icon())
         .size(1400, 900)
         .min_size(1020, 670)
@@ -2154,6 +2216,15 @@ mod tests {
             }
             snap(&mut screen, name);
         }
+        let reviewed = app.ed.view.index;
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut screen, &mut app);
+        assert_eq!(
+            atelier_native_lab::paint::status(app.ed.source.page(reviewed)),
+            Some(manga_core::ReviewState::Passed)
+        );
+        assert_ne!(app.ed.view.index, reviewed);
+        app.ed.navigate(Action::Goto(reviewed));
         app.tools.switch(&mut app.ed, Mode::Edit);
         app.ed.selected = Some(app.ed.page().bubbles.len() - 1);
         ctx.frame(&mut screen, &mut app);
@@ -2220,9 +2291,26 @@ mod tests {
                     desk.frame(&mut wide, &mut app);
                     assert_eq!(app.ed.selected, Some(1), "bubble over frame");
                     assert!(app.tools.mode == Mode::Edit);
-                    desk.frame(&mut wide, &mut app);
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
                     snap(&mut wide, "bubble.png");
-                    app.tools.switch(&mut app.ed, Mode::Frames);
+                    let p = app.ed.page().panels[0].rect;
+                    let point = (
+                        paper.0 + paper.2 * (p[0] + p[2] * 0.2) as f32,
+                        paper.1 + paper.3 * (p[1] + p[3] * 0.25) as f32,
+                    );
+                    desk.input.pointer = Some(point);
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    desk.frame(&mut wide, &mut app);
+                    assert!(app.tools.mode == Mode::Frames);
+                    assert_eq!(app.ed.view.active, 0);
+                    assert!(app.ed.selected.is_none());
                     app.dock.open = true;
                     for _ in 0..3 {
                         desk.frame(&mut wide, &mut app);
@@ -2292,12 +2380,22 @@ mod tests {
                     }
                     snap(&mut wide, "moved.png");
                     let top = app.ed.page().bubbles.last().unwrap().id.clone();
-                    desk.input.pointer = Some((305., 280.));
+                    desk.input.pointer = Some((357., 278.));
                     desk.frame(&mut wide, &mut app);
                     desk.input.down = true;
                     desk.input.pressed = true;
                     desk.frame(&mut wide, &mut app);
-                    desk.input.pointer = Some((300., 351.));
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.frame(&mut wide, &mut app);
+                    snap(&mut wide, "dialogue-layers.png");
+                    desk.input.pointer = Some((305., 311.));
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.pointer = Some((300., 381.));
                     desk.frame(&mut wide, &mut app);
                     desk.input.down = false;
                     desk.input.released = true;

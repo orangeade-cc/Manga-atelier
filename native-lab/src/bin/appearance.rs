@@ -49,9 +49,9 @@ impl Window {
     pub(super) fn badge(&self, f: &mut Frame<'_>, r: Rect) {
         if let Some((left, max)) = self.studio.allowance().filter(|v| v.1 > 0.) {
             let ratio = (left / max).clamp(0., 1.) as f32;
-            let col = Color::hex(if ratio < 0.1 {
+            let col = Color::hex(if !self.studio.opus() || ratio <= 0.1 {
                 0xe45046
-            } else if ratio < 0.3 {
+            } else if ratio <= 0.25 {
                 0xe39513
             } else {
                 0x0b9979
@@ -73,7 +73,11 @@ impl Window {
                     },
                 );
             }
-            let s = format!("{:.0}", ratio * 100.);
+            let s = if left > 0. && left < 1. {
+                "<1".to_owned()
+            } else {
+                format!("{left:.0}")
+            };
             f.text(
                 Font::ui(12.),
                 (r.x + 17. - 3.5 * s.len() as f32, r.y + 21.),
@@ -113,23 +117,7 @@ impl Window {
             .children(|ui| {
                 let busy = self.tools.busy() || self.studio.busy();
                 let q = ui.custom_area(73, 34, 34).opaque().response();
-                ui.tooltip(
-                    &q,
-                    self.studio
-                        .allowance()
-                        .map(|(n, m)| format!("可用额度  {n:.1} / {m:.1}"))
-                        .unwrap_or_else(|| {
-                            if self.studio.message.is_empty() {
-                                "生图渠道 · 暂无额度数据".into()
-                            } else {
-                                self.studio.message.clone()
-                            }
-                        }),
-                );
-                if q.clicked() {
-                    self.studio.options = 0;
-                    ui.open_dialog("preferences")
-                }
+                self.studio.quota_popup(ui, &q);
                 if ui.button("书架").small().ghost().disabled(busy).clicked() {
                     self.bookcase = true
                 }
@@ -144,8 +132,11 @@ impl Window {
                 )
                 .font_semibold()
                 .text_size(15);
+                ui.text(format!("r{}", self.ed.revision))
+                    .muted()
+                    .text_size(12);
                 if tool(ui, "版本", Icon::History) {
-                    self.studio.section = Section::Versions
+                    ui.open_dialog("versions");
                 }
                 ui.text("").w_fill();
                 let mut flow = match self.tools.mode {
@@ -177,11 +168,7 @@ impl Window {
                 }
                 let tr = ui
                     .button(if self.studio.prefs.translate {
-                        if self.studio.prefs.bing {
-                            "Bing 补译"
-                        } else {
-                            "Google 补译"
-                        }
+                        "Google 补译"
                     } else {
                         "补译关"
                     })
@@ -191,26 +178,11 @@ impl Window {
                     .response();
                 ui.popover(&tr).children(|ui| {
                     ui.column().w(155).gap(4).children(|ui| {
-                        for (i, name) in ["关闭在线补译", "Google", "Bing"].iter().enumerate()
+                        if ui
+                            .switch(&mut self.studio.prefs.translate, "Google 在线补译")
+                            .changed()
                         {
-                            let b = ui.button(*name).small().w_fill();
-                            if (if i
-                                == if self.studio.prefs.translate {
-                                    1 + usize::from(self.studio.prefs.bing)
-                                } else {
-                                    0
-                                } {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            })
-                            .clicked()
-                            {
-                                self.studio.prefs.translate = i > 0;
-                                self.studio.prefs.bing = i == 2;
-                                self.studio.save_settings();
-                                ui.close_popover();
-                            }
+                            self.studio.save_settings();
                         }
                         if ui
                             .switch(&mut self.studio.prefs.online_tags, "词条联想")

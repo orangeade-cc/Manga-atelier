@@ -104,7 +104,9 @@ fn base_changed(a: &Page, b: &Page) -> bool {
     fn visible(f: &Panel) -> impl PartialEq + '_ {
         (&f.image, f.rect, f.crop, f.framing, f.border, &f.polygon)
     }
-    a.stack != b.stack
+    a.width != b.width
+        || a.height != b.height
+        || a.stack != b.stack
         || a.whole != b.whole
         || a.ink != b.ink
         || a.panels
@@ -1514,14 +1516,13 @@ impl Editor {
         self.view.index = current;
     }
     pub fn checkpoint(&mut self) -> bool {
+        self.named_checkpoint(&format!("手动版本 r{}", self.revision))
+    }
+    pub fn named_checkpoint(&mut self, name: &str) -> bool {
         if !self.save() {
             return false;
         }
-        match self.project.checkpoint(
-            self.revision,
-            self.revision,
-            &format!("手动版本 r{}", self.revision),
-        ) {
+        match self.project.checkpoint(self.revision, self.revision, name) {
             Ok(s) => {
                 self.revision = s.revision;
                 true

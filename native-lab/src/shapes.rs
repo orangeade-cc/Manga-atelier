@@ -45,8 +45,8 @@ pub fn outline(shape: &Shape, r: Rect) -> Path {
 pub fn previews() -> Vec<(Shape, Pixmap)> {
     use Shape::*;
     [
-        Oval,
         Soft,
+        Oval,
         Rounded,
         Caption,
         Shout,
@@ -68,6 +68,21 @@ pub fn previews() -> Vec<(Shape, Pixmap)> {
             ..Default::default()
         };
         let pen = ink(Color::BLACK);
+        if matches!(shape, Oval | Soft | Rounded | Shout | Harsh | Polygon) {
+            let mut p = PathBuilder::new();
+            p.move_to(45., 32.);
+            p.line_to(63., 51.);
+            p.line_to(54., 32.);
+            let tail = p.finish().unwrap();
+            img.stroke_path(&tail, &pen, &stroke, Transform::identity(), None);
+            img.fill_path(
+                &body,
+                &ink(Color::WHITE),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
         img.stroke_path(&body, &pen, &stroke, Transform::identity(), None);
         if matches!(shape, DoubleStrokes) {
             img.stroke_path(
