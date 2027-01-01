@@ -95,6 +95,7 @@ pub struct Editor {
     pub rebuild: Option<usize>,
     pub reordered: bool,
     dirty_since: Option<Instant>,
+    pub guides: [Option<f32>; 2],
     drag: Option<Drag>,
     typing: Option<(usize, usize, Instant)>,
 }
@@ -147,6 +148,7 @@ impl Editor {
             rebuild: None,
             reordered: false,
             dirty_since: None,
+            guides: [None; 2],
             drag: None,
             typing: None,
             selected: None,
@@ -338,10 +340,35 @@ impl Editor {
         }
         self.view.apply(action, self.source.book.pages.len());
     }
+    pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
+        let hit = self.view.action_at(x, y);
+        if self.view.overview || !matches!(hit, Some(Action::Panel(_))) {
+            return hit;
+        }
+        let (paper, clip) = self.view.paper()?;
+        if !clip.has(x, y) {
+            return None;
+        }
+        let (u, v) = (
+            ((x - paper.0) / paper.2) as f64,
+            ((y - paper.1) / paper.3) as f64,
+        );
+        let p = self.page();
+        let covers = |f: &Panel| crate::letters::covers(f, u, v);
+        let index = if p.whole || p.stack.is_empty() {
+            p.panels.iter().rposition(covers)
+        } else {
+            crate::letters::stack(p)
+                .iter()
+                .rev()
+                .find_map(|id| p.panels.iter().position(|f| f.id == *id && covers(f)))
+        };
+        index.map(Action::Panel)
+    }
     pub fn select_at(&mut self, x: f32, y: f32) {
         self.end_drag();
         self.typing = None;
-        if let Some(action) = self.view.action_at(x, y) {
+        if let Some(action) = self.action_at(x, y) {
             self.navigate(action)
         }
     }
@@ -574,6 +601,10 @@ impl Editor {
         true
     }
     pub fn motion(&mut self, x: f32, y: f32) {
+        self.drag_motion(x, y, false, false)
+    }
+    pub fn drag_motion(&mut self, x: f32, y: f32, snap: bool, stepped: bool) {
+        self.guides = [None; 2];
         let (Some(drag), Some(id), Some((paper, _))) =
             (&self.drag, self.selected, self.view.paper())
         else {
@@ -597,7 +628,8 @@ impl Editor {
                         (original.rotation as f32 + (v.atan2(u) - start).to_degrees() + 180.)
                             .rem_euclid(360.)
                             - 180.;
-                    next.rotation = degrees.round() as i16
+                    let step = if stepped { 15. } else { 1. };
+                    next.rotation = ((degrees / step).round() * step) as i16
                 }
                 TransformDrag::Resize([vx, vy]) => {
                     let c = drag.before.bubbles[id].center;
@@ -630,10 +662,58 @@ impl Editor {
         } else {
             &mut b.center
         };
-        let pos = [
+        let mut pos = [
             ((x - paper.0 - drag.dx) / paper.2).clamp(0., 1.) as f64,
             ((y - paper.1 - drag.dy) / paper.3).clamp(0., 1.) as f64,
         ];
+        let p = &drag.before;
+        let start = &p.bubbles[id];
+        if snap
+            && !drag.tail
+            && ((pos[0] - start.center[0]) * paper.2 as f64)
+                .hypot((pos[1] - start.center[1]) * paper.3 as f64)
+                > 1.
+        {
+            let layout = Layout::new(start);
+            let (sin, cos) = (start.style.as_ref().map_or(0., |s| s.rotation as f32))
+                .to_radians()
+                .sin_cos();
+            let radii = [
+                layout.rx * cos.abs() + layout.ry * sin.abs(),
+                layout.ry * cos.abs() + layout.rx * sin.abs(),
+            ];
+            for axis in 0..2 {
+                let size = [paper.2, paper.3][axis];
+                let radius = (radii[axis] * paper.2 / p.width as f32 / size) as f64;
+                let targets = [0., 0.5, 1.]
+                    .into_iter()
+                    .chain(
+                        p.bubbles
+                            .iter()
+                            .filter(|t| {
+                                !t.hidden && t.id != start.id && !self.group.contains(&t.id)
+                            })
+                            .map(|t| t.center[axis]),
+                    )
+                    .chain(
+                        p.panels
+                            .iter()
+                            .flat_map(|f| [f.rect[axis], f.rect[axis] + f.rect[axis + 2]]),
+                    );
+                let mut distance = 5. / size as f64;
+                let raw = pos[axis];
+                for t in targets {
+                    for offset in [0., -radius, radius] {
+                        let c = t - offset;
+                        if (0.0..=1.).contains(&c) && (c - raw).abs() < distance {
+                            distance = (c - raw).abs();
+                            pos[axis] = c;
+                            self.guides[axis] = Some(t as f32);
+                        }
+                    }
+                }
+            }
+        }
         if (pos[0] - slot[0]).abs() + (pos[1] - slot[1]).abs() > 0.00001 {
             self.original
                 .entry(i)
@@ -667,6 +747,7 @@ impl Editor {
         }
     }
     pub fn end_drag(&mut self) {
+        self.guides = [None; 2];
         if let Some(d) = self.drag.take() {
             self.changed(d.before, false)
         }

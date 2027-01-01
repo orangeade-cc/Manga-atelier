@@ -247,11 +247,32 @@ impl Source {
         [width, height]: [u32; 2],
         [ox, oy]: [u32; 2],
     ) {
-        let p = self.page(i);
+        self.compose(self.page(i), pix, [width, height], [ox, oy], false)
+    }
+    // Drafts start on blank paper. The normal stream already has the background.
+    pub fn draft_preview(&self, p: &Page, width: u32, height: u32) -> Option<Pixmap> {
+        let mut pix = Pixmap::new(width, height)?;
+        self.compose(p, &mut pix, [width, height], [0, 0], true);
+        Some(pix)
+    }
+    fn compose(
+        &self,
+        p: &Page,
+        pix: &mut Pixmap,
+        [width, height]: [u32; 2],
+        [ox, oy]: [u32; 2],
+        draft: bool,
+    ) {
         let s = width as f32 / p.width as f32;
         let (w, h) = (pix.width(), pix.height());
-        let mixed = !p.stack.is_empty() && !p.whole;
-        let ids = stack(p);
+        let mixed = draft || (!p.stack.is_empty() && !p.whole);
+        let mut ids = stack(p);
+        if draft
+            && p.whole
+            && let Some(full) = &p.full
+        {
+            ids.insert(0, &full.id);
+        }
         let mut ink_pending = mixed;
         if mixed {
             pix.fill(Color::WHITE);
@@ -261,7 +282,13 @@ impl Source {
                 crate::paint::draw_ink(pix, p);
                 ink_pending = false;
             }
-            if mixed && let Some(f) = p.panels.iter().find(|f| f.id == id) {
+            if mixed
+                && let Some(f) = (if p.whole {
+                    p.full.as_ref().filter(|f| f.id == id)
+                } else {
+                    p.panels.iter().find(|f| f.id == id)
+                })
+            {
                 if let (Some(name), Some(dir)) = (&f.image, &self.asset_root) {
                     let mut cache = self.decals.borrow_mut();
                     if cache.touch(name) {

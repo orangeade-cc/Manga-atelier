@@ -13,7 +13,7 @@ impl Window {
             && hit.hovered()
             && let Some((x, y)) = ui.pointer()
         {
-            self.context_target = self.ed.view.action_at(x, y);
+            self.context_target = self.ed.action_at(x, y);
             if !matches!(self.context_target, Some(Action::Goto(_))) {
                 let bubble = self.tools.mode == Mode::Edit && self.ed.grab(x, y);
                 self.ed.end_drag();

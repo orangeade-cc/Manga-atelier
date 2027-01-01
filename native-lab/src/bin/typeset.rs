@@ -249,15 +249,28 @@ impl Window {
                 } else {
                     1.
                 };
-                f.rect(
-                    Rect::new(
-                        x - g.radius * (1. + dir * dy),
-                        y - g.radius * (1. - dir * dx),
-                        2. * g.radius,
-                        2. * g.radius,
-                    ),
-                    blue.alpha(0.28),
-                );
+                let r = g.radius;
+                let (cx, cy) = (x - r * dir * dy, y + r * dir * dx);
+                let tint = blue.alpha(0.28);
+                if dx.abs().min(dy.abs()) < 0.001 {
+                    f.rect(Rect::new(cx - r, cy - r, 2. * r, 2. * r), tint);
+                } else {
+                    // Intersect each screen row with both pairs of rotated glyph edges.
+                    let extent = r * (dx.abs() + dy.abs());
+                    for row in (cy - extent).floor() as i32..(cy + extent).ceil() as i32 {
+                        let v = row as f32 + 0.5 - cy;
+                        let mut left = -extent;
+                        let mut right = extent;
+                        for (a, b) in [(dx, dy), (-dy, dx)] {
+                            let center = -b * v / a;
+                            left = left.max(center - r / a.abs());
+                            right = right.min(center + r / a.abs());
+                        }
+                        if right > left {
+                            f.rect(Rect::new(cx + left, row as f32, right - left, 1.), tint);
+                        }
+                    }
+                }
             }
         }
     }

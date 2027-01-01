@@ -31,6 +31,7 @@ pub struct Preferences {
     pub columns: Option<usize>,
     pub layer_pos: Option<(f32, f32)>,
     pub sidebar: Option<f32>,
+    pub snap: Option<bool>,
     pub autosave: Option<u64>,
     pub favorites: Vec<String>,
     pub bindings: std::collections::BTreeMap<String, String>,
@@ -768,6 +769,7 @@ impl Studio {
                 rows: self.prefs.rows,
                 layer_pos: self.prefs.layer_pos,
                 spaces: self.prefs.spaces.clone(),
+                snap: self.prefs.snap,
                 autosave: self.prefs.autosave,
                 favorites: self.prefs.favorites.clone(),
                 bindings: self.prefs.bindings.clone(),
@@ -796,6 +798,7 @@ impl Studio {
                 self.prefs.default_artist = v.default_artist;
                 self.prefs.default_style = v.default_style;
 
+                self.prefs.snap = v.snap;
                 self.prefs.autosave = v.autosave;
                 self.prefs.favorites = v.favorites;
                 self.prefs.bindings = v.bindings;

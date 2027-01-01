@@ -487,7 +487,7 @@ impl View {
                     continue;
                 }
                 self.hits.push((Box2(x0, y0, rw, rh), Action::Panel(k)));
-                if k == self.active && rw > 22. && rh > 22. {
+                if backend.is_some() && k == self.active && rw > 22. && rh > 22. {
                     self.rect(Box2(x0, y0, 22., 22.), BLUE, 3.);
                     self.text(x0 + 7., y0 + 2., 12., WHITE, (k + 1).to_string());
                 }

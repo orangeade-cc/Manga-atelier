@@ -26,7 +26,12 @@ impl Studio {
                 0x1976ec,
                 "网关 官方 密钥 key 地址 额度",
             ),
-            ("通用", Icon::Gear, 0x798493, "外观 系统 浅色 深色 自动保存"),
+            (
+                "通用",
+                Icon::Gear,
+                0x798493,
+                "外观 系统 浅色 深色 自动保存 吸附 对齐",
+            ),
             (
                 "提示词与 Agent",
                 Icon::PenTool,
@@ -202,6 +207,12 @@ impl Studio {
                                                 });
                                             });
                                             group(ui, |ui| {
+                                                let mut snap = self.prefs.snap.unwrap_or(true);
+                                                if ui.switch(&mut snap, "拖动时吸附对齐").changed()
+                                                {
+                                                    self.prefs.snap = Some(snap);
+                                                    changed = true;
+                                                }
                                                 let mut period = self.prefs.autosave.unwrap_or(5);
                                                 ui.row().gap(10).w_fill().items_center().children(
                                                     |ui| {

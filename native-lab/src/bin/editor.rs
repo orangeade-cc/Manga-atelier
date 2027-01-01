@@ -633,6 +633,7 @@ impl App for Window {
             ui.clear_focus()
         }
         if ui.shortcut_pressed(Shortcut::command(',')) {
+            self.studio.options = 1;
             self.studio.section = Section::Settings
         }
         if !settings_open
@@ -871,6 +872,7 @@ impl App for Window {
                     }
                     if self.tools.mode == Mode::Edit
                         && ui.input().shift
+                        && !self.ed.held()
                         && hit.clicked()
                         && let Some((x, y)) = ui.pointer()
                     {
@@ -885,7 +887,11 @@ impl App for Window {
                         }
                         return;
                     }
-                    if self.tools.mode == Mode::Edit && ui.input().shift && hit.pressed() {
+                    if self.tools.mode == Mode::Edit
+                        && ui.input().shift
+                        && !self.ed.held()
+                        && hit.pressed()
+                    {
                         return;
                     }
                     if self
@@ -899,9 +905,19 @@ impl App for Window {
                             if self.tools.mode == Mode::Edit && !self.ed.held() {
                                 self.ed.grab(x, y);
                             }
-                            self.ed.motion(x, y);
+                            self.ed.drag_motion(
+                                x,
+                                y,
+                                self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
+                                ui.input().shift,
+                            );
                         } else if self.ed.held() {
-                            self.ed.motion(x, y);
+                            self.ed.drag_motion(
+                                x,
+                                y,
+                                self.studio.prefs.snap.unwrap_or(true) && !ui.input().command,
+                                ui.input().shift,
+                            );
                             self.ed.end_drag();
                         } else if hit.clicked() {
                             if self.tools.mode != Mode::Edit || !self.ed.grab(x, y) {
@@ -1015,7 +1031,7 @@ impl App for Window {
             self.discard = false;
             ui.request_repaint()
         }
-        if pending {
+        if pending || self.tools.rendering() {
             ui.request_repaint_after(Duration::from_millis(8))
         }
         if let Some(interval) = self.ed.save_in() {
@@ -1128,6 +1144,19 @@ impl App for Window {
                     }
                 }
             }
+            if let Some((p, clip)) = self.ed.view.paper()
+                && self.ed.held()
+            {
+                f.within(rect(clip), |f| {
+                    let color = Color::hex(0xd54697);
+                    if let Some(x) = self.ed.guides[0] {
+                        f.rect(Rect::new((p.0 + x * p.2).round(), p.1, 1., p.3), color);
+                    }
+                    if let Some(y) = self.ed.guides[1] {
+                        f.rect(Rect::new(p.0, (p.1 + y * p.3).round(), p.2, 1.), color);
+                    }
+                });
+            }
             if self.picking {
                 self.studio.batch_marks(&self.ed, f, r);
             }
@@ -1135,17 +1164,61 @@ impl App for Window {
                 && let Some((_, clip)) = self.ed.view.paper()
             {
                 f.within(rect(clip), |f| {
-                    for r in [
-                        Box2(x, y, w, 2.),
-                        Box2(x, y + h, w, 2.),
-                        Box2(x, y, 2., h),
-                        Box2(x + w, y, 2., h),
-                        Box2(x - 4., y - 4., 10., 10.),
-                        Box2(x + w - 4., y - 4., 10., 10.),
-                        Box2(x - 4., y + h - 4., 10., 10.),
-                        Box2(x + w - 4., y + h - 4., 10., 10.),
-                    ] {
-                        f.rect(rect(r), Color::hex(0x1468dc))
+                    let blue = Color::hex(0x126bea);
+                    let panel = self.ed.panel().unwrap();
+                    let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+                    let polygon = if panel.polygon.is_empty() {
+                        &corners[..]
+                    } else {
+                        &panel.polygon
+                    };
+                    let screen = |[u, v]: [f64; 2]| (x + w * u as f32, y + h * v as f32);
+                    let mut prev = screen(*polygon.last().unwrap());
+                    for &point in polygon {
+                        let next = screen(point);
+                        let (dx, dy) = (next.0 - prev.0, next.1 - prev.1);
+                        let steps = dx.abs().max(dy.abs()).ceil().max(1.);
+                        if dx == 0. || dy == 0. {
+                            f.rect(
+                                Rect::new(
+                                    prev.0.min(next.0) - 1.,
+                                    prev.1.min(next.1) - 1.,
+                                    dx.abs() + 2.,
+                                    dy.abs() + 2.,
+                                ),
+                                blue,
+                            );
+                        } else {
+                            for j in 0..steps as usize {
+                                let t = j as f32 / steps;
+                                f.rect(
+                                    Rect::new(
+                                        (prev.0 + dx * t).round() - 1.,
+                                        (prev.1 + dy * t).round() - 1.,
+                                        2.,
+                                        2.,
+                                    ),
+                                    blue,
+                                );
+                            }
+                        }
+                        prev = next;
+                    }
+                    for corner in corners {
+                        let (cx, cy) = screen(corner);
+                        f.rounded(Rect::new(cx - 5., cy - 5., 10., 10.), 2., blue);
+                        f.rect(Rect::new(cx - 3., cy - 3., 6., 6.), Color::hex(0xffffff));
+                    }
+                    if w > 45. && h > 45. {
+                        let n = (self.ed.view.active + 1).to_string();
+                        f.rounded(Rect::new(x + 7., y + 7., 22., 20.), 4., blue);
+                        f.text(
+                            Font::ui(12.),
+                            (x + 18. - n.len() as f32 * 3.5, y + 21.),
+                            &n,
+                            Color::hex(0xffffff),
+                            rect(clip),
+                        );
                     }
                 })
             }
@@ -1443,6 +1516,25 @@ mod tests {
                 .map(str::to_owned)
                 .collect();
             let before = atelier_native_lab::paint::render(&source, 0, 0, &new).unwrap();
+            let draft = source
+                .draft_preview(source.page(0), before.width(), before.height())
+                .unwrap();
+            assert!(
+                draft.data() == before.data(),
+                "live ink must be behind lettering"
+            );
+            let mut erased = source.page(0).clone();
+            let mut erase = erased.ink.last().unwrap().clone();
+            erase.erase = true;
+            erase.size += 8.;
+            erased.ink.push(erase);
+            let cleaned = source
+                .draft_preview(&erased, before.width(), before.height())
+                .unwrap();
+            assert!(
+                cleaned.data() != before.data(),
+                "live eraser removes existing ink"
+            );
             source.book.pages[0].stack = ids;
             let after = atelier_native_lab::paint::render(&source, 0, 0, &new).unwrap();
             assert!(
@@ -1546,6 +1638,8 @@ mod tests {
             let x = paper.0 + paper.2 * 0.5;
             let y = paper.1 + paper.3 * 0.6;
             assert!(book.grab(x, y));
+            book.drag_motion(x + 3., y + 18., true, false);
+            assert_eq!(book.guides[0], Some(0.5));
             book.motion(x + 20., y + 18.);
             book.end_drag();
             for (b, prev) in book.page().bubbles.iter().zip(&original) {
@@ -2049,11 +2143,23 @@ mod tests {
         ctx.input.pressed = true;
         ctx.frame(&mut screen, &mut app);
         ctx.input.pointer = Some((r.0 + 60., r.1 + 60.));
-        ctx.frame(&mut screen, &mut app);
+        for _ in 0..120 {
+            ctx.frame(&mut screen, &mut app);
+            if app.tools.preview.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(app.tools.preview.is_some(), "live frame preview");
+        assert_eq!(app.ed.panel().unwrap().rect, old);
+        snap(&mut screen, "drag.png");
         ctx.input.down = false;
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut app);
         assert_ne!(app.ed.panel().unwrap().rect, old);
+        app.ed.undo(false);
+        assert_eq!(app.ed.panel().unwrap().rect, old);
+        app.ed.undo(true);
         app.tools.mode = Mode::Mask;
         app.ed.mask_mode = true;
         ctx.input.pointer = Some((510., 360.));

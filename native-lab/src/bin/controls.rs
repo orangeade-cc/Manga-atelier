@@ -12,7 +12,47 @@ pub(super) enum Mode {
     Export,
 }
 type FrameDrag = (usize, usize, f32, f32, [f64; 4], Option<usize>);
+// One in-flight render. Mouse events arriving meanwhile only update the draft.
+struct Proof {
+    tx: std::sync::mpsc::Sender<manga_core::Page>,
+    rx: Receiver<atelier_native_lab::Preview>,
+    busy: bool,
+    key: (usize, u64, Mode),
+}
+impl Proof {
+    fn new(ed: &Editor, key: (usize, u64, Mode), w: u32, h: u32) -> Self {
+        let (tx, requests) = channel::<manga_core::Page>();
+        let (results, rx) = channel();
+        let root = ed.root.clone();
+        let book = manga_core::Book {
+            title: ed.source.book.title.clone(),
+            pages: vec![ed.page().clone()],
+        };
+        std::thread::spawn(move || {
+            let Ok(source) = Source::from_book(book) else {
+                return;
+            };
+            let source = source.with_assets(&root);
+            while let Ok(page) = requests.recv() {
+                let Some(image) = source.draft_preview(&page, w, h) else {
+                    break;
+                };
+                if results.send(image).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            tx,
+            rx,
+            busy: false,
+            key,
+        }
+    }
+}
 pub(super) struct Tools {
+    proof: Option<Proof>,
+    framing_draft: Option<[f64; 3]>,
     pub mode: Mode,
     frame_drag: Option<FrameDrag>,
     pub pan_image: bool,
@@ -53,6 +93,8 @@ impl Default for Tools {
     fn default() -> Self {
         Self {
             mode: Mode::Edit,
+            proof: None,
+            framing_draft: None,
             frame_drag: None,
             pan_image: false,
             anchor_drag: None,
@@ -182,12 +224,14 @@ impl Tools {
     fn move_frame(&mut self, ed: &mut Editor, ui: &Ui<'_>, down: bool) -> bool {
         let (Some((x, y)), Some((paper, clip))) = (ui.pointer(), ed.view.paper()) else {
             self.frame_drag = None;
+            self.image_drag = None;
+            self.framing_draft = None;
             return false;
         };
         if ed.page().whole && !self.pan_image {
             if down
                 && ui.input().pressed
-                && let Some(Action::Panel(k)) = ed.view.action_at(x, y)
+                && let Some(Action::Panel(k)) = ed.action_at(x, y)
             {
                 ed.view.active = k;
                 return true;
@@ -195,9 +239,14 @@ impl Tools {
             return false;
         }
         if self.pan_image {
-            if down && self.image_drag.is_none() && clip.has(x, y) && paper.has(x, y) {
+            if down
+                && ui.input().pressed
+                && self.image_drag.is_none()
+                && clip.has(x, y)
+                && paper.has(x, y)
+            {
                 if !ed.page().whole {
-                    if let Some(Action::Panel(k)) = ed.view.action_at(x, y) {
+                    if let Some(Action::Panel(k)) = ed.action_at(x, y) {
                         ed.view.active = k;
                     } else {
                         return false;
@@ -216,27 +265,41 @@ impl Tools {
             let Some((i, k, x0, y0, base)) = self.image_drag else {
                 return false;
             };
-            if !down {
+            if i != ed.view.index || k != ed.view.active || ed.panel().is_none() {
                 self.image_drag = None;
-                if i == ed.view.index
-                    && k == ed.view.active
-                    && let Some(f) = ed.panel()
-                    && (x - x0).hypot(y - y0) > 1.
-                {
-                    let dx = (x - x0) as f64 / (paper.2 as f64 * f.rect[2]);
-                    let dy = (y - y0) as f64 / (paper.3 as f64 * f.rect[3]);
-                    ed.frame_edit(|f| {
-                        f.framing = Some([
-                            base[0],
-                            (base[1] - dx).clamp(0., 1.),
-                            (base[2] - dy).clamp(0., 1.),
-                        ])
-                    })
+                self.framing_draft = None;
+                return false;
+            }
+            let rect = ed.panel().unwrap().rect;
+            let dx = (x - x0) as f64 / (paper.2 as f64 * rect[2]);
+            let dy = (y - y0) as f64 / (paper.3 as f64 * rect[3]);
+            let next = ((x - x0).hypot(y - y0) > 1.).then(|| {
+                [
+                    base[0],
+                    (base[1] - dx).clamp(0., 1.),
+                    (base[2] - dy).clamp(0., 1.),
+                ]
+            });
+            if down {
+                if self.framing_draft != next {
+                    self.last = None;
+                }
+                self.framing_draft = next;
+            } else {
+                self.image_drag = None;
+                self.framing_draft = None;
+                if let Some(pos) = next {
+                    ed.frame_edit(|f| f.framing = Some(pos))
                 }
             }
             return true;
         }
-        if down && self.frame_drag.is_none() && clip.has(x, y) && !ed.page().whole {
+        if down
+            && ui.input().pressed
+            && self.frame_drag.is_none()
+            && clip.has(x, y)
+            && !ed.page().whole
+        {
             let corner = self.frame_bounds(ed).and_then(|r| {
                 [
                     (r.0, r.1),
@@ -248,7 +311,7 @@ impl Tools {
                 .position(|(u, v)| (u - x).hypot(v - y) < 10.)
             });
             if corner.is_none() {
-                if let Some(Action::Panel(k)) = ed.view.action_at(x, y) {
+                if let Some(Action::Panel(k)) = ed.action_at(x, y) {
                     ed.view.active = k;
                 } else {
                     return false;
@@ -283,6 +346,9 @@ impl Tools {
             r[1] = (r[1] + dy).max(0.).min(1. - r[3]);
         }
         if down {
+            if self.frame_drag.is_none_or(|d| d.4 != r) {
+                self.last = None;
+            }
             self.frame_drag = Some((i, k, x0, y0, r, corner))
         } else {
             self.frame_drag = None;
@@ -300,7 +366,10 @@ impl Tools {
         let Some(panel) = ed.page().panels.get(ed.view.active) else {
             return vec![];
         };
-        let [x, y, w, h] = panel.rect;
+        let [x, y, w, h] = self
+            .frame_drag
+            .filter(|d| d.0 == ed.view.index && d.1 == ed.view.active)
+            .map_or(panel.rect, |d| d.4);
         panel
             .anchors
             .iter()
@@ -401,15 +470,16 @@ impl Tools {
                 && self.page_drag.is_none()
                 && self.line.is_none()
                 && self.frame_drag.is_none()
+                && self.image_drag.is_none()
                 && !ed.held()
-                && let Some(Action::Goto(i)) = ed.view.action_at(x, y)
+                && let Some(Action::Goto(i)) = ed.action_at(x, y)
             {
                 self.page_drag = Some(i)
             }
             if let Some(i) = self.page_drag {
                 if !down {
                     self.page_drag = None;
-                    if let Some(Action::Goto(j)) = ed.view.action_at(x, y) {
+                    if let Some(Action::Goto(j)) = ed.action_at(x, y) {
                         if i == j {
                             ed.navigate(Action::Goto(i))
                         } else {
@@ -462,6 +532,73 @@ impl Tools {
         }
         down
     }
+    pub fn rendering(&self) -> bool {
+        self.proof.as_ref().is_some_and(|p| p.busy)
+    }
+    fn live_preview(&mut self, ed: &Editor, cache: &Stream, key: (usize, u64, Mode)) -> bool {
+        let rect = self
+            .frame_drag
+            .filter(|d| {
+                d.0 == key.0 && d.1 == ed.view.active && ed.panel().is_some_and(|p| p.rect != d.4)
+            })
+            .map(|d| d.4);
+        let active = match self.mode {
+            Mode::Frames => rect.is_some() || self.framing_draft.is_some(),
+            Mode::Draw => self.line.is_some(),
+            _ => false,
+        };
+        let available = active && !ed.view.overview && cache.ready(key.0);
+        if self
+            .proof
+            .as_ref()
+            .is_some_and(|p| !available || p.key != key)
+        {
+            self.proof = None;
+            self.preview = None;
+            self.last = None;
+        }
+        if !available {
+            return false;
+        }
+        let Some(base) = cache.get(key.0, false) else {
+            return false;
+        };
+        let proof = self
+            .proof
+            .get_or_insert_with(|| Proof::new(ed, key, base.width(), base.height()));
+        match proof.rx.try_recv() {
+            Ok(img) => {
+                self.preview = Some(img);
+                proof.busy = false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                proof.busy = false;
+                return false;
+            }
+            Err(_) => {}
+        }
+        if !proof.busy && self.last != Some(key) {
+            let mut page = ed.page().clone();
+            if let Some(f) = if page.whole {
+                page.full.as_mut()
+            } else {
+                page.panels.get_mut(ed.view.active)
+            } {
+                if let Some(r) = rect {
+                    f.rect = r;
+                }
+                if let Some(pos) = self.framing_draft {
+                    f.framing = Some(pos);
+                }
+            }
+            if let Some(s) = &self.line {
+                page.ink.push(s.clone());
+            }
+            proof.busy = proof.tx.send(page).is_ok();
+            self.last = Some(key);
+        }
+        true
+    }
     pub fn refresh(&mut self, ed: &Editor, cache: &Stream) {
         let i = ed.view.index;
         let guide = self.mode == Mode::Frames
@@ -492,8 +629,11 @@ impl Tools {
             }
         }
         let key = (i, ed.generation, self.mode);
+        if self.live_preview(ed, cache, key) {
+            return;
+        }
         if ed.view.overview
-            || !self.brush()
+            || !ed.mask_mode
             || !cache.ready(i)
             || (self.line.is_none() && (!ed.mask_mode || ed.page().mask.is_empty()))
         {
@@ -506,17 +646,11 @@ impl Tools {
         }
         if let Some(base) = cache.get(i, false) {
             let mut img = base.clone();
-            if ed.mask_mode {
-                let mut p = ed.page().clone();
-                if let Some(line) = &self.line {
-                    p.mask.push(line.clone())
-                }
-                paint::mosaic(&mut img, &p)
-            } else if let Some(line) = &self.line {
-                let mut p = ed.page().clone();
-                p.ink = vec![line.clone()];
-                paint::draw_ink(&mut img, &p)
+            let mut p = ed.page().clone();
+            if let Some(line) = &self.line {
+                p.mask.push(line.clone())
             }
+            paint::mosaic(&mut img, &p);
             self.preview = Some(img);
             self.last = Some(key)
         }
@@ -645,6 +779,13 @@ impl Tools {
     pub fn switch(&mut self, ed: &mut Editor, m: Mode) {
         ed.end_drag();
         self.mode = m;
+        self.frame_drag = None;
+        self.image_drag = None;
+        self.framing_draft = None;
+        self.line = None;
+        self.preview = None;
+        self.proof = None;
+        self.last = None;
         ed.mask_mode = m == Mode::Mask;
         if m != Mode::Edit {
             ed.selected = None
@@ -799,19 +940,10 @@ fn frames(
     let mut whole = ed.page().whole;
     ui.row().w_fill().gap(2).items_center().children(|ui| {
         if !whole {
-            if ui
-                .button(if tools.pan_image {
-                    "移图 ✓"
-                } else {
-                    "移图"
-                })
-                .icon(Icon::Crop)
-                .small()
-                .ghost()
-                .clicked()
-            {
-                tools.pan_image = !tools.pan_image
-            }
+            ui.segmented(&mut tools.pan_image).small().children(|g| {
+                g.item(false, "画框");
+                g.item(true, "移图");
+            });
             if super::mini(ui, "添加画格", Icon::Plus, false) {
                 ed.add_frame(false)
             }
@@ -823,19 +955,7 @@ fn frames(
             }
             ui.text("").w_fill();
         } else {
-            if ui
-                .button(if tools.pan_image {
-                    "移图 ✓"
-                } else {
-                    "移图"
-                })
-                .icon(Icon::Crop)
-                .small()
-                .ghost()
-                .clicked()
-            {
-                tools.pan_image = !tools.pan_image
-            }
+            ui.switch(&mut tools.pan_image, "移动底图");
             ui.text("").w_fill();
         }
         if ui.segmented(&mut whole).small().children(|g| {
@@ -1233,7 +1353,8 @@ pub(super) fn candidates(
             ui.request_repaint();
         }
         let th = height - 60.;
-        let tw = (th * 0.76).round();
+        let aspect = (f.rect[2] * ed.page().width as f64) / (f.rect[3] * ed.page().height as f64);
+        let tw = (th * (aspect as f32).clamp(0.7, 1.45)).round().min(168.);
         let step = tw + 5.;
         let order = tools.strip(ed);
         let count = order.len();
