@@ -9,7 +9,10 @@ use tiny_skia::{
 pub struct Source {
     pub book: Book,
     files: HashMap<String, Pixmap>,
-    glyphs: std::cell::RefCell<stream::Lru<(char, u32)>>,
+    asset_root: Option<std::path::PathBuf>,
+    decals: std::cell::RefCell<stream::Lru<String>>,
+    other_font: std::cell::RefCell<Option<(String, ab_glyph::FontVec)>>,
+    glyphs: std::cell::RefCell<stream::Lru<(char, u32, String)>>,
     font: std::sync::OnceLock<ab_glyph::FontVec>,
 }
 fn ink(color: Color) -> Paint<'static> {
@@ -117,6 +120,9 @@ impl Source {
             files,
             glyphs: std::cell::RefCell::new(stream::Lru::new(2 * 1024 * 1024)),
             font: Default::default(),
+            asset_root: None,
+            decals: std::cell::RefCell::new(stream::Lru::new(12 * 1024 * 1024)),
+            other_font: Default::default(),
         }
     }
     pub fn open_stream(dir: &Path) -> Result<Self, String> {
@@ -124,7 +130,11 @@ impl Source {
             .and_then(|db| db.snapshot(None))
             .map_err(|e| e.to_string())?
             .book;
-        Self::from_book(book)
+        Self::from_book(book).map(|s| s.with_assets(dir))
+    }
+    pub fn with_assets(mut self, dir: &Path) -> Self {
+        self.asset_root = dir.join("assets").canonicalize().ok();
+        self
     }
     pub fn from_book(book: Book) -> Result<Self, String> {
         book.validate().map_err(|e| e.to_string())?;
@@ -136,6 +146,9 @@ impl Source {
             files: Default::default(),
             glyphs: std::cell::RefCell::new(stream::Lru::new(2 * 1024 * 1024)),
             font: Default::default(),
+            asset_root: None,
+            decals: std::cell::RefCell::new(stream::Lru::new(12 * 1024 * 1024)),
+            other_font: Default::default(),
         })
     }
     fn font(&self) -> &ab_glyph::FontVec {
@@ -261,4 +274,14 @@ pub fn thumbnail(dir: &Path, name: &str, crop: Option<[f64; 4]>) -> Option<RgbaI
         );
     }
     Some(img.thumbnail(112, 144).to_rgba8())
+}
+mod art;
+pub use art::{guide, reference};
+
+pub use image::image_dimensions;
+pub mod shapes;
+
+pub fn original_png(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let assets = dir.join("assets").canonicalize().ok()?;
+    stream::decode(&assets, name)?.encode_png().ok()
 }

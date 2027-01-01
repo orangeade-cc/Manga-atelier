@@ -61,6 +61,15 @@ impl Layout {
         let rows = lines(&b.text, st.and_then(|v| v.wrap).unwrap_or(9) as usize);
         let fs = st.map_or(18., |s| s.size as f32);
         let horizontal = st.is_some_and(|s| s.horizontal);
+        if b.sticker.is_some() {
+            return Self {
+                rx: fs / 2.,
+                ry: fs / (2. * b.ratio.unwrap_or(1.) as f32),
+                fs,
+                rows,
+                horizontal,
+            };
+        }
         let n = rows.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32;
         let long = (n * 0.56 + 0.9) * fs;
         let short = (rows.len() as f32 * 0.64 + 0.77) * fs;
@@ -95,7 +104,14 @@ impl Layout {
 }
 // Pixel coordinates in the composited preview. Include the old tail as well as the new one.
 pub fn bounds(b: &Bubble, w: u32, h: u32, s: f32) -> [i32; 4] {
-    let layout = Layout::new(b);
+    let mut layout = Layout::new(b);
+    if let Some(st) = &b.style
+        && st.rotation != 0
+    {
+        let r = layout.rx.hypot(layout.ry);
+        layout.rx = r;
+        layout.ry = r;
+    }
     let x = b.center[0] as f32 * w as f32;
     let y = b.center[1] as f32 * h as f32;
     let m = 4. + s * 3.;
@@ -124,6 +140,9 @@ fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
     ]
 }
 pub fn damage(previous: &[Bubble], page: &Page, w: u32, h: u32) -> Option<[u32; 4]> {
+    if !page.stack.is_empty() {
+        return Some([0, 0, w, h]);
+    }
     let scale = w as f32 / page.width as f32;
     let mut dirty = None;
     for k in 0..previous.len().max(page.bubbles.len()) {
@@ -159,11 +178,35 @@ impl Source {
         let p = self.page(i);
         let s = width as f32 / p.width as f32;
         let (w, h) = (pix.width(), pix.height());
-        for b in p
-            .bubbles
-            .iter()
-            .filter(|b| !b.hidden && b.sticker.is_none())
-        {
+        let mixed = !p.stack.is_empty() && !p.whole;
+        let mut ids: Vec<&str> = vec![];
+        if mixed {
+            pix.fill(Color::WHITE);
+            ids.extend(p.stack.iter().map(String::as_str));
+            for f in &p.panels {
+                if !ids.contains(&f.id.as_str()) {
+                    ids.push(&f.id)
+                }
+            }
+        }
+        for b in &p.bubbles {
+            if !ids.contains(&b.id.as_str()) {
+                ids.push(&b.id)
+            }
+        }
+        for id in ids {
+            if mixed && let Some(f) = p.panels.iter().find(|f| f.id == id) {
+                let img = f.image.as_ref().and_then(|n| {
+                    self.asset_root
+                        .as_ref()
+                        .and_then(|dir| crate::stream::decode(dir, n))
+                });
+                crate::draw_frame(pix, f, img.as_ref());
+                continue;
+            }
+            let Some(b) = p.bubbles.iter().find(|b| b.id == id && !b.hidden) else {
+                continue;
+            };
             let [x1, y1, x2, y2] = bounds(b, width, height, s);
             if x1 >= (ox + w) as i32 || y1 >= (oy + h) as i32 || x2 <= ox as i32 || y2 <= oy as i32
             {
@@ -177,11 +220,53 @@ impl Source {
                 b.center[1] as f32 * height as f32 - oy as f32,
             );
             let (rx, ry, fs) = (layout.rx * s, layout.ry * s, layout.fs * s);
+            let rotate = Transform::from_rotate_at(st.rotation as f32, cx, cy);
+            if let Some(name) = &b.sticker {
+                if let Some(dir) = &self.asset_root {
+                    let mut cache = self.decals.borrow_mut();
+                    let raw = if cache.touch(name) {
+                        None
+                    } else {
+                        crate::stream::decode(dir, name)
+                    };
+                    if let Some(img) = raw.as_ref().or_else(|| cache.pixels.get(name)) {
+                        let transform = Transform::from_row(
+                            2. * rx / img.width() as f32,
+                            0.,
+                            0.,
+                            2. * ry / img.height() as f32,
+                            cx - rx,
+                            cy - ry,
+                        )
+                        .post_concat(rotate);
+                        pix.draw_pixmap(
+                            0,
+                            0,
+                            img.as_ref(),
+                            &tiny_skia::PixmapPaint {
+                                opacity: b.opacity.unwrap_or(1.) as f32,
+                                quality: tiny_skia::FilterQuality::Bilinear,
+                                ..Default::default()
+                            },
+                            transform,
+                            None,
+                        );
+                    }
+                    if let Some(img) = raw {
+                        cache.put(name.clone(), img)
+                    }
+                }
+                continue;
+            }
             let fill = ink(color(&st.fill, Color::WHITE));
             let black = ink(Color::BLACK);
             if !matches!(st.shape, Shape::Text) {
                 let stroke = Stroke {
-                    width: 1.6 * s,
+                    width: if st.shape == Shape::Strokes {
+                        3.5 * s
+                    } else {
+                        1.6 * s
+                    },
                     ..Default::default()
                 };
                 if st.tail {
@@ -194,41 +279,85 @@ impl Source {
                         (ty - cy) * fs * 0.52 / length,
                         (cx - tx) * fs * 0.52 / length,
                     );
-                    let mut path = PathBuilder::new();
-                    path.move_to(cx - dx, cy - dy);
-                    path.line_to(tx, ty);
-                    path.line_to(cx + dx, cy + dy);
-                    path.close();
-                    if let Some(path) = path.finish() {
-                        pix.fill_path(&path, &fill, FillRule::Winding, Transform::identity(), None);
-                        pix.stroke_path(&path, &black, &stroke, Transform::identity(), None)
+                    if matches!(st.shape, Shape::Thought | Shape::EllipseMind) {
+                        for k in [0.55, 0.78, 0.98] {
+                            if let Some(dot) = PathBuilder::from_circle(
+                                cx + (tx - cx) * k,
+                                cy + (ty - cy) * k,
+                                fs * (0.5 - 0.36 * k),
+                            ) {
+                                pix.fill_path(
+                                    &dot,
+                                    &fill,
+                                    FillRule::Winding,
+                                    Transform::identity(),
+                                    None,
+                                );
+                                pix.stroke_path(&dot, &black, &stroke, Transform::identity(), None)
+                            }
+                        }
+                    } else {
+                        let mut path = PathBuilder::new();
+                        path.move_to(cx - dx, cy - dy);
+                        path.line_to(tx, ty);
+                        path.line_to(cx + dx, cy + dy);
+                        path.close();
+                        if let Some(path) = path.finish() {
+                            pix.fill_path(
+                                &path,
+                                &fill,
+                                FillRule::Winding,
+                                Transform::identity(),
+                                None,
+                            );
+                            pix.stroke_path(&path, &black, &stroke, Transform::identity(), None)
+                        }
                     }
                 }
                 let rect = Rect::from_xywh(cx - rx, cy - ry, 2. * rx, 2. * ry).unwrap();
-                let shape = if matches!(st.shape, Shape::Box | Shape::Caption) {
-                    PathBuilder::from_rect(rect)
-                } else {
-                    PathBuilder::from_oval(rect).unwrap()
-                };
-                pix.fill_path(
-                    &shape,
-                    &fill,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-                pix.stroke_path(&shape, &black, &stroke, Transform::identity(), None);
+                let shape = crate::shapes::outline(&st.shape, rect);
+                pix.fill_path(&shape, &fill, FillRule::Winding, rotate, None);
+                pix.stroke_path(&shape, &black, &stroke, rotate, None);
+                if st.shape == Shape::DoubleStrokes {
+                    let transform = Transform::from_row(0.92, 0., 0., 0.92, cx * 0.08, cy * 0.08)
+                        .post_concat(rotate);
+                    pix.stroke_path(&shape, &black, &stroke, transform, None);
+                }
             }
             let rgb = color(&st.color, Color::BLACK).to_color_u8();
             for (ch, gx, gy) in layout.positions() {
                 let (gx, gy) = (gx * s, gy * s);
                 use ab_glyph::Font;
-                let key = (ch, fs.to_bits());
+                let family = st.font.as_deref().unwrap_or_default();
+                let key = (ch, fs.to_bits(), family.to_owned());
                 let mut cache = self.glyphs.borrow_mut();
                 if !cache.touch(&key) {
-                    let Some(glyph) = self
-                        .font()
-                        .outline_glyph(self.font().glyph_id(ch).with_scale((fs * 1.3).min(600.)))
+                    let mut other = self.other_font.borrow_mut();
+                    let file = match family {
+                        "宋体" | "SimSun" => "simsun.ttc",
+                        "黑体" | "SimHei" => "simhei.ttf",
+                        "楷体" | "KaiTi" => "simkai.ttf",
+                        "Arial" => "arial.ttf",
+                        _ => "",
+                    };
+                    if !file.is_empty() && other.as_ref().is_none_or(|(n, _)| n != file) {
+                        let path = std::path::PathBuf::from(
+                            std::env::var_os("WINDIR").unwrap_or_default(),
+                        )
+                        .join("Fonts")
+                        .join(file);
+                        *other = std::fs::read(path)
+                            .ok()
+                            .and_then(|b| ab_glyph::FontVec::try_from_vec(b).ok())
+                            .map(|f| (file.to_owned(), f));
+                    }
+                    let font = other
+                        .as_ref()
+                        .filter(|(name, f)| name == file && f.glyph_id(ch).0 != 0)
+                        .map(|(_, f)| f)
+                        .unwrap_or_else(|| self.font());
+                    let Some(glyph) =
+                        font.outline_glyph(font.glyph_id(ch).with_scale((fs * 1.3).min(600.)))
                     else {
                         continue;
                     };
@@ -242,34 +371,78 @@ impl Source {
                         mask.data_mut()[(y as usize * stride + x as usize) * 4 + 3] =
                             (c * 255.) as u8
                     });
-                    cache.put(key, mask);
+                    cache.put(key.clone(), mask);
                 }
                 let Some(m) = cache.pixels.get(&key) else {
                     continue;
                 };
-                let x = (cx + gx - m.width() as f32 * 0.5).round() as i32;
-                let y = (cy + gy - m.height() as f32 * 0.5).round() as i32;
-                for (at, pixel) in m.data().as_chunks::<4>().0.iter().enumerate() {
-                    let a = pixel[3];
-                    if a == 0 {
-                        continue;
-                    }
-                    let dx = at % m.width() as usize;
-                    let dy = at / m.width() as usize;
-                    let (u, v) = (x + dx as i32, y + dy as i32);
-                    if u >= 0 && v >= 0 && u < w as i32 && v < h as i32 {
-                        let off = (v as usize * w as usize + u as usize) * 4;
-                        for (c, tint) in pix.data_mut()[off..off + 3].iter_mut().zip([
-                            rgb.red(),
-                            rgb.green(),
-                            rgb.blue(),
-                        ]) {
-                            *c = ((*c as u16 * (255 - a) as u16 + tint as u16 * a as u16) / 255)
-                                as u8;
+                let x = (cx + gx - m.width() as f32 * 0.5).round();
+                let y = (cy + gy - m.height() as f32 * 0.5).round();
+                let mut glyph = m.clone();
+                let transform = Transform::from_row(
+                    1.,
+                    0.,
+                    if st.italic == Some(true) { -0.18 } else { 0. },
+                    1.,
+                    x,
+                    y,
+                )
+                .post_concat(rotate);
+                let mut draw = |tint: tiny_skia::ColorU8, dx: f32, dy: f32| {
+                    for px in glyph.data_mut().as_chunks_mut::<4>().0 {
+                        let a = px[3] as u16;
+                        for (dst, c) in px.iter_mut().zip([tint.red(), tint.green(), tint.blue()]) {
+                            *dst = (a * c as u16 / 255) as u8;
                         }
+                    }
+                    pix.draw_pixmap(
+                        0,
+                        0,
+                        glyph.as_ref(),
+                        &tiny_skia::PixmapPaint {
+                            quality: tiny_skia::FilterQuality::Bilinear,
+                            ..Default::default()
+                        },
+                        transform.post_translate(dx, dy),
+                        None,
+                    );
+                };
+                if let Some(n) = st.outline.filter(|n| *n > 0) {
+                    let edge = color(st.stroke.as_deref().unwrap_or("#ffffff"), Color::WHITE)
+                        .to_color_u8();
+                    for j in 0..12 {
+                        let ang = j as f32 * std::f32::consts::TAU / 12.;
+                        draw(edge, n as f32 * s * ang.cos(), n as f32 * s * ang.sin())
+                    }
+                }
+                draw(rgb, 0., 0.);
+                if st.bold == Some(true) {
+                    draw(rgb, (fs / 22.).max(0.6), 0.)
+                }
+                if st.underline == Some(true) {
+                    let r = if st.horizontal {
+                        Rect::from_xywh(
+                            cx + gx - fs * 0.55,
+                            cy + gy + fs * 0.53,
+                            fs * 1.1,
+                            (fs * 0.06).max(1.),
+                        )
+                    } else {
+                        Rect::from_xywh(
+                            cx + gx + fs * 0.53,
+                            cy + gy - fs * 0.55,
+                            (fs * 0.06).max(1.),
+                            fs * 1.1,
+                        )
+                    };
+                    if let Some(r) = r {
+                        pix.fill_rect(r, &ink(color(&st.color, Color::BLACK)), rotate, None)
                     }
                 }
             }
+        }
+        if mixed {
+            crate::paint::draw_ink(pix, p)
         }
     }
 }

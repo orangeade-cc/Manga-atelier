@@ -1,5 +1,11 @@
 #![windows_subsystem = "windows"]
 mod controls;
+mod library;
+mod reader_view;
+mod shelf;
+mod spec;
+mod studio;
+mod tags;
 use atelier_native_lab::{editor::Editor, letters::default_style, scene::*, stream::Stream};
 use controls::{Mode, Tools};
 use cpui::{App, Color, Font, Frame, Key, Options, Rect, Shortcut, Sizing, Ui};
@@ -7,11 +13,17 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use studio::{Section, Studio};
 const WIDTH: f32 = 304.;
 struct Window {
     ed: Editor,
     cache: Stream,
     tools: Tools,
+    bookcase: bool,
+    reading: bool,
+    studio: Studio,
+    shapes: Vec<(manga_core::Shape, cpui::Bitmap)>,
+    copied: Option<(Option<manga_core::Bubble>, Option<manga_core::Panel>)>,
     focused: bool,
     input: bool,
     discard: bool,
@@ -26,6 +38,19 @@ impl Window {
             ed: Editor::open(path)?,
             cache: Stream::new(path),
             tools: Tools::default(),
+            bookcase: false,
+            reading: false,
+            studio: Studio::default(),
+            shapes: atelier_native_lab::shapes::previews()
+                .into_iter()
+                .map(|(shape, img)| {
+                    (
+                        shape,
+                        cpui::Bitmap::from_rgba(img.width(), img.height(), img.take()).unwrap(),
+                    )
+                })
+                .collect(),
+            copied: None,
             focused: false,
             input: false,
             discard: false,
@@ -43,32 +68,16 @@ impl Window {
                 ed.undo(true);
                 self.field_epoch += 1
             }
-            if ui
-                .button("打开")
-                .small()
-                .disabled(self.tools.busy())
-                .clicked()
-            {
-                ui.show_file_dialog(
-                    "project",
-                    cpui::FileDialog::open_file().filter("漫画工程", &["manga"]),
-                )
+            let busy = self.tools.busy() || self.studio.busy();
+            if ui.button("书架").small().disabled(busy).clicked() {
+                self.bookcase = true
             }
-            if let Some(path) = ui
-                .file_dialog_result("project")
-                .and_then(|r| r.first())
-                .and_then(|file| file.parent())
-            {
-                self.tools.open = Some(path.to_owned());
-                ui.request_repaint()
+            if ui.button("阅读").small().disabled(busy).clicked() {
+                self.reading = true
             }
-            ui.text(format!("r{}", ed.revision)).muted().w_fill();
+
             if ui
-                .button(if ed.dirty() {
-                    "保存修改"
-                } else {
-                    "已保存"
-                })
+                .button(if ed.dirty() { "保存" } else { "已存" })
                 .disabled(!ed.dirty())
                 .clicked()
             {
@@ -94,6 +103,22 @@ impl Window {
                 }
             }
         }
+        self.studio.bar(ui);
+        self.studio.decide(ed, ui);
+        if self.studio.section != Section::Main {
+            self.input = false;
+            if ui.button("返回编辑").small().clicked() {
+                self.studio.section = Section::Main
+            }
+            match self.studio.section {
+                Section::Settings => self.studio.settings(ui, &mut self.input),
+                Section::Queue => self.studio.queue_view(ed, ui),
+                Section::Batch => self.studio.batch(ed, ui),
+                Section::Main => {}
+                _ => self.studio.library(ui, ed, &mut self.input),
+            }
+            return;
+        }
         let i = ed.view.index;
         ui.text(format!(
             "第 {} 页    /    {}",
@@ -102,7 +127,11 @@ impl Window {
         ))
         .muted();
         ui.heading(&ed.page().title);
-        if !ed.view.overview && self.tools.tabs(ui, ed, &mut self.input, self.field_epoch) {
+        if !ed.view.overview
+            && self
+                .tools
+                .tabs(ui, ed, &mut self.input, self.field_epoch, &mut self.studio)
+        {
             return;
         }
         if ed.view.overview {
@@ -111,7 +140,20 @@ impl Window {
             return;
         }
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text("对白与文字").w_fill();
+            if ui.button("图层").small().clicked() {
+                self.studio.section = Section::Layers
+            }
+            if ui.button("贴图").small().clicked() {
+                ui.show_file_dialog(
+                    "sticker",
+                    cpui::FileDialog::open_file().filter("图片", &["png", "jpg", "webp", "jpeg"]),
+                )
+            }
+            if let Some(path) = ui.file_dialog_result("sticker").and_then(|v| v.first())
+                && let Err(e) = ed.sticker(path)
+            {
+                ed.error = e
+            }
             if ui.button("文字").clicked() {
                 ed.add();
                 ed.edit(false, |b| {
@@ -124,6 +166,9 @@ impl Window {
             }
             if ui.button("+  气泡").primary().clicked() {
                 ed.add();
+                if let Some(style) = self.studio.prefs.default_style.clone() {
+                    ed.edit(false, |b| b.style = Some(style))
+                }
                 self.field_epoch += 1
             }
         });
@@ -132,7 +177,7 @@ impl Window {
             .bubbles
             .iter()
             .enumerate()
-            .filter(|(_, b)| !b.hidden && !b.locked && b.sticker.is_none())
+            .filter(|(_, b)| !b.hidden && !b.locked)
             .map(|(i, b)| (i, b.text.chars().take(12).collect::<String>()))
             .collect();
         for group in list.chunks(6) {
@@ -156,6 +201,33 @@ impl Window {
         if let Some(idx) = ed.selected {
             let b = ed.page().bubbles[idx].clone();
             let s = b.style.unwrap_or_else(default_style);
+            if b.sticker.is_some() {
+                let mut width = s.size;
+                let mut angle = s.rotation;
+                let mut opacity = b.opacity.unwrap_or(1.);
+                ui.text(format!("贴图宽度 · {width} px"));
+                ui.slider(
+                    &mut width,
+                    6..=ed.page().width.saturating_mul(2).clamp(7, 16384) as u16,
+                )
+                .w_fill();
+                ui.text(format!("旋转 · {angle}°"));
+                ui.slider(&mut angle, -180..=180).w_fill();
+                ui.text("不透明度");
+                ui.slider(&mut opacity, 0.0..=1.0).w_fill();
+                if width != s.size || angle != s.rotation || opacity != b.opacity.unwrap_or(1.) {
+                    ed.edit(false, |b| {
+                        let st = b.style.get_or_insert_with(default_style);
+                        st.size = width;
+                        st.rotation = angle;
+                        b.opacity = Some(opacity)
+                    })
+                }
+                if ui.button("删除贴图").clicked() {
+                    ed.remove_bubble()
+                }
+                return;
+            }
             let mut text = b.text.clone();
             let response = ui.key((i, idx, self.field_epoch), |ui| {
                 ui.textarea(&mut text).h(106).placeholder("台词").response()
@@ -229,7 +301,79 @@ impl Window {
                     ed.remove_bubble()
                 }
             });
-        } else if let Some(panel) = ed.page().panels.get(ed.view.active) {
+            if ed.selected.is_some() {
+                let mut style = s.clone();
+                for row in self.shapes.chunks(6) {
+                    ui.row().gap(4).children(|ui| {
+                        for (shape, img) in row {
+                            ui.column()
+                                .p(2)
+                                .bg(Color::hex(if shape == &style.shape {
+                                    0x1468dc
+                                } else {
+                                    0xe2e6ec
+                                }))
+                                .children(|ui| {
+                                    if ui.image(img).size(37, 26).response().clicked() {
+                                        style.shape = shape.clone()
+                                    }
+                                });
+                        }
+                    });
+                }
+                ui.row().gap(3).children(|ui| {
+                    for name in ["微软雅黑", "宋体", "黑体", "楷体", "Arial"] {
+                        let b = ui.button(name).small();
+                        if (if style.font.as_deref().unwrap_or("微软雅黑") == name {
+                            b.primary()
+                        } else {
+                            b
+                        })
+                        .clicked()
+                        {
+                            style.font = Some(name.into())
+                        }
+                    }
+                });
+                ui.row().gap(4).children(|ui| {
+                    for (label, v) in [
+                        ("B", &mut style.bold),
+                        ("I", &mut style.italic),
+                        ("U", &mut style.underline),
+                    ] {
+                        let b = ui.button(label).small();
+                        if (if *v == Some(true) { b.primary() } else { b }).clicked() {
+                            *v = Some(!v.unwrap_or(false))
+                        }
+                    }
+                    for (name, color) in [("黑", "#111111"), ("白", "#ffffff"), ("红", "#be2433")]
+                    {
+                        if ui.button(name).small().clicked() {
+                            style.color = color.into()
+                        }
+                    }
+                });
+                let mut edge = style.outline.unwrap_or(0);
+                ui.row().w_fill().gap(4).children(|ui| {
+                    ui.text(format!("描边 {edge}"));
+                    ui.slider(&mut edge, 0..=10).w_fill();
+                });
+                if edge != s.outline.unwrap_or(0) {
+                    style.outline = Some(edge)
+                }
+                ui.row().w_fill().gap(4).children(|ui| {
+                    ui.text(format!("角度 {}", style.rotation));
+                    ui.slider(&mut style.rotation, -180..=180).w_fill();
+                });
+                if ui.button("设为新气泡默认样式").clicked() {
+                    self.studio.prefs.default_style = Some(style.clone());
+                    self.studio.save_settings()
+                }
+                if style != s {
+                    ed.edit(false, |b| b.style = Some(style))
+                }
+            }
+        } else if let Some(panel) = ed.panel() {
             ui.text(format!("画格 {} · 画面描述", ed.view.active + 1))
                 .muted();
             ui.text(panel.prompt.chars().take(190).collect::<String>());
@@ -239,10 +383,34 @@ impl Window {
 impl App for Window {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let (w, h) = ui.window_size();
+        let dark = self.studio.prefs.dark;
+        if ui.theme().is_dark() != dark {
+            ui.set_theme(if dark {
+                cpui::Theme::dark()
+            } else {
+                cpui::Theme::light()
+            });
+        }
+        self.ed.view.dark = dark;
+        let side = self
+            .studio
+            .prefs
+            .sidebar
+            .unwrap_or(WIDTH)
+            .clamp(304., (w - 620.).clamp(304., 520.));
+        if ui.input().secondary
+            && let Some((x, y)) = ui.pointer()
+            && let Some(Action::Panel(i)) = self.ed.view.action_at(x, y)
+        {
+            self.ed.navigate(Action::Panel(i));
+            self.studio.section = Section::Commands;
+            self.studio.search.clear()
+        }
         let focused = ui.window_focused();
         let activate = focused && !self.focused;
         self.focused = focused;
         self.tools.tick(ui);
+        self.studio.poll(&mut self.ed, &mut self.cache, ui);
         if let Some(path) = self.tools.open.take()
             && self.ed.save()
         {
@@ -251,7 +419,11 @@ impl App for Window {
                 Err(e) => self.ed.error = e,
             }
         }
-        if let Some(path) = ui.dropped_files().first() {
+        if let Some(path) = ui
+            .dropped_files()
+            .first()
+            .or_else(|| ui.file_dialog_result("replace").and_then(|v| v.first()))
+        {
             self.tools.mode = Mode::Frames;
             self.ed.mask_mode = false;
             self.ed.selected = None;
@@ -261,7 +433,7 @@ impl App for Window {
         }
         if ui.input().command
             && ui.input().scroll != 0.
-            && ui.pointer().is_some_and(|(x, _)| x < w - WIDTH)
+            && ui.pointer().is_some_and(|(x, _)| x < w - side)
         {
             self.ed.navigate(Action::Zoom(if ui.input().scroll > 0. {
                 1.1
@@ -269,15 +441,116 @@ impl App for Window {
                 1. / 1.1
             }))
         }
-        let key = |k| ui.key_pressed(k);
+
         let save = ui.shortcut_pressed(Shortcut::command('s'));
+        if ui.key_pressed(Key::Escape) {
+            self.studio.section = Section::Main;
+            self.ed.selected = None;
+            self.input = false;
+            ui.clear_focus()
+        }
+        if ui.shortcut_pressed(Shortcut::command('p').shift()) {
+            self.studio.section = Section::Commands;
+            self.studio.search.clear();
+            ui.clear_focus()
+        }
+        if ui.shortcut_pressed(Shortcut::command(',')) {
+            self.studio.section = Section::Settings
+        }
+        if !self.input
+            && self.tools.mode == Mode::Mask
+            && ui.input().command
+            && ui.key_pressed(Key::Enter)
+        {
+            self.ed.review(manga_core::ReviewState::Passed);
+            ui.request_repaint()
+        }
+
         if !self.input {
+            if ui.shortcut_pressed(Shortcut::command('c').shift()) {
+                if let Some(name) = self.ed.panel().and_then(|f| f.image.as_ref())
+                    && let Some(png) = atelier_native_lab::original_png(&self.ed.root, name)
+                    && let Some(img) = cpui::ClipboardImage::from_png(png)
+                {
+                    ui.copy_image(img);
+                    self.copied = None;
+                }
+            } else if ui.key_pressed(Key::Copy) || ui.key_pressed(Key::Cut) {
+                let b = self
+                    .ed
+                    .selected
+                    .map(|idx| self.ed.page().bubbles[idx].clone());
+                let f = if self.tools.mode == Mode::Frames && !self.ed.page().whole {
+                    self.ed.panel().cloned()
+                } else {
+                    None
+                };
+                if b.is_some() || f.is_some() {
+                    self.copied = Some((b, f));
+                    if ui.key_pressed(Key::Cut) {
+                        if self.ed.selected.is_some() {
+                            self.ed.remove_bubble()
+                        } else {
+                            self.ed.delete_frame()
+                        }
+                    }
+                }
+            }
+            if ui.shortcut_pressed(Shortcut::command('v').shift())
+                && let Some(image) = ui.clipboard_image()
+            {
+                if let Err(e) = self.ed.import_bytes(image.png()) {
+                    self.ed.error = e
+                }
+            } else if ui.shortcut_pressed(Shortcut::command('v'))
+                && self.copied.is_none()
+                && let Some(image) = ui.clipboard_image()
+            {
+                self.ed.mask_mode = false;
+                self.tools.mode = Mode::Edit;
+                if let Err(e) = self.ed.sticker_bytes(image.png(), image.size()) {
+                    self.ed.error = e
+                }
+            } else if ui.shortcut_pressed(Shortcut::command('v'))
+                && let Some((bubble, panel)) = self.copied.clone()
+            {
+                if let Some(mut b) = bubble {
+                    self.tools.mode = Mode::Edit;
+                    self.ed.mask_mode = false;
+                    self.ed.add();
+                    self.ed.edit(false, |new| {
+                        b.id = new.id.clone();
+                        *new = b
+                    });
+                    self.field_epoch += 1;
+                } else if let Some(mut f) = panel
+                    && !self.ed.page().whole
+                {
+                    self.tools.mode = Mode::Frames;
+                    self.ed.mask_mode = false;
+                    self.ed.selected = None;
+                    self.ed.add_frame(false);
+                    self.ed.frame_edit(|new| {
+                        f.id = new.id.clone();
+                        f.candidates.clear();
+                        *new = f
+                    });
+                }
+            }
             if ui.shortcut_pressed(Shortcut::command('d')) {
-                self.ed.duplicate();
+                if self.tools.mode == Mode::Frames {
+                    self.ed.add_frame(true)
+                } else {
+                    self.ed.duplicate()
+                }
                 self.field_epoch += 1
             }
-            if key(Key::Delete) {
-                self.ed.remove_bubble()
+            if ui.key_pressed(Key::Delete) {
+                if self.tools.mode == Mode::Frames {
+                    self.ed.delete_frame()
+                } else {
+                    self.ed.remove_bubble()
+                }
             }
             let n = self.ed.source.book.pages.len();
             for (k, act) in [
@@ -291,15 +564,67 @@ impl App for Window {
                 (Key::Down, Action::Move(1)),
                 (Key::Enter, Action::Grid),
             ] {
-                if key(k) {
-                    self.ed.navigate(act)
+                if ui.key_pressed(k) && !(k == Key::Enter && ui.input().command) {
+                    if matches!(k, Key::Left | Key::Right | Key::Up | Key::Down)
+                        && self.ed.selected.is_some()
+                    {
+                        let d = if ui.input().shift { 10. } else { 1. };
+                        let p = self.ed.page();
+                        let (dx, dy) = (d / p.width as f64, d / p.height as f64);
+                        self.ed.edit(false, |b| {
+                            let (x, y) = match k {
+                                Key::Left => (-dx, 0.),
+                                Key::Right => (dx, 0.),
+                                Key::Up => (0., -dy),
+                                _ => (0., dy),
+                            };
+                            b.center = [
+                                (b.center[0] + x).clamp(0., 1.),
+                                (b.center[1] + y).clamp(0., 1.),
+                            ]
+                        })
+                    } else if matches!(k, Key::Left | Key::Right)
+                        && self.tools.mode == Mode::Frames
+                        && !self.ed.view.overview
+                        && let Some(n) = self
+                            .ed
+                            .panel()
+                            .map(|f| f.candidates.len())
+                            .filter(|n| *n > 0)
+                    {
+                        if k == Key::Left {
+                            self.ed.choose(n - 1)
+                        } else {
+                            self.ed.frame_edit(|f| {
+                                let t = f.candidates.remove(0);
+                                let cur = manga_core::Take {
+                                    image: f.image.replace(t.image).unwrap(),
+                                    crop: f.crop,
+                                    framing: f.framing,
+                                    generation: f.generation.take(),
+                                };
+                                f.generation = t.generation;
+                                f.crop = t.crop;
+                                f.framing = t.framing;
+                                f.candidates.push(cur)
+                            })
+                        }
+                    } else {
+                        self.ed.navigate(act)
+                    }
                 }
             }
-            if key(Key::Undo) || ui.shortcut_pressed(Shortcut::command('z')) {
+            if ui.input().forward {
+                self.ed.navigate(Action::Move(1))
+            }
+            if ui.input().back {
+                self.ed.navigate(Action::Move(-1))
+            }
+            if ui.key_pressed(Key::Undo) || ui.shortcut_pressed(Shortcut::command('z')) {
                 self.ed.undo(false);
                 self.field_epoch += 1
             }
-            if key(Key::Redo) || ui.shortcut_pressed(Shortcut::command('y')) {
+            if ui.key_pressed(Key::Redo) || ui.shortcut_pressed(Shortcut::command('y')) {
                 self.ed.undo(true);
                 self.field_epoch += 1
             }
@@ -331,18 +656,18 @@ impl App for Window {
                 self.ed.end_drag()
             }
             ui.scroll()
-                .w(WIDTH)
+                .w(side)
                 .h_fill()
                 .p(16)
                 .gap(12)
-                .bg(Color::hex(0xf6f8fb))
+                .bg(Color::hex(if dark { 0x20232a } else { 0xf6f8fb }))
                 .children(|ui| self.inspector(ui));
         });
         if save || self.ed.due() {
             self.ed.save();
             self.discard = false
         }
-        self.ed.view.canvas(&self.ed.source, w - WIDTH, h);
+        self.ed.view.canvas(&self.ed.source, w - side, h);
         if std::mem::take(&mut self.ed.reordered) {
             self.cache = Stream::new(&self.ed.root);
             self.field_epoch += 1;
@@ -365,6 +690,10 @@ impl App for Window {
         }
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
+        if self.studio.busy() {
+            self.studio.message = "有任务未结束，可在队列停止后续任务".into();
+            return false;
+        }
         if self.tools.busy() {
             self.tools.notice = "导出中，完成后可退出".into();
             return false;
@@ -460,35 +789,13 @@ impl App for Window {
     }
 }
 fn main() -> Result<(), cpui::Error> {
-    let mut dir = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("sample")
-        });
-    if dir.is_file() {
-        dir.pop();
-    }
-    let options = Options::new("Manga Atelier  /  CPUI · 02")
+    let args = std::env::args_os().nth(1).map(PathBuf::from);
+    let example = std::env::current_exe().unwrap().with_file_name("sample");
+    let options = Options::new("Manga Atelier  /  CPUI · 03")
         .size(1200, 760)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
-    match Window::new(&dir) {
-        Ok(app) => cpui::run(options, app),
-        Err(error) => {
-            struct Failed(String);
-            impl App for Failed {
-                fn ui(&mut self, ui: &mut Ui<'_>) {
-                    ui.text(&self.0);
-                }
-            }
-            cpui::run(options, Failed(error))
-        }
-    }
+    cpui::run(options, shelf::Shelf::start(args, example))
 }
 
 #[cfg(test)]
@@ -559,7 +866,7 @@ fn exercise_workflow(ed: &mut Editor) {
     assert_eq!(ed.enqueue(false).unwrap(), 1);
     assert_eq!(ed.enqueue(false).unwrap(), 0);
     assert!(Editor::open(&ed.root).is_err());
-    assert!(ed.launch_desktop(&ed.root.join("missing.exe")).is_err());
+
     assert!(Editor::open(&ed.root).is_err());
     ed.change(|p| p.grid = Some(16));
     assert!(paint::status(ed.page()).is_none());
@@ -580,6 +887,20 @@ fn exercise_workflow(ed: &mut Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn snap(screen: &mut cpui::Offscreen, name: &str) {
+        if let Ok(path) = std::env::var("ATELIER_LAB_SNAPSHOT") {
+            let snap = screen.snapshot();
+            let pixels = snap
+                .pixels
+                .iter()
+                .flat_map(|v| [(*v >> 16) as u8, (*v >> 8) as u8, *v as u8, 255])
+                .collect();
+            atelier_native_lab::RgbaImage::from_raw(snap.width, snap.height, pixels)
+                .unwrap()
+                .save(Path::new(&path).with_file_name(name))
+                .unwrap();
+        }
+    }
     #[test]
     fn sample_session() {
         let Ok(path) = std::env::var("LAB_EDIT_TEST") else {
@@ -593,10 +914,35 @@ mod tests {
                 .starts_with("edit-")
         );
         assert!(std::env::var_os("MANGA_SESSION_DIR").is_some());
+        let mut ctx0 = cpui::Context::new(cpui::Theme::light());
+        let mut screen0 = cpui::Offscreen::new(1200., 760., 1.).unwrap();
+        let mut home = shelf::Shelf::start(None, dir.to_owned());
+        ctx0.frame(&mut screen0, &mut home);
+        ctx0.frame(&mut screen0, &mut home);
+        snap(&mut screen0, "shelf.png");
+        let new = shelf::create(dir, "新书", None).unwrap();
+        let mut empty = Editor::open(&new).unwrap();
+        assert_eq!(empty.page().title, "封面");
+        let file = dir.join("assets/station.png");
+        empty.import(&file).unwrap();
+        empty.sticker(&file).unwrap();
+        empty.edit(false, |b| b.style.as_mut().unwrap().rotation = 33);
+        assert!(empty.checkpoint());
+        let target = empty.revision;
+        empty.remove_bubble();
+        empty.restore(target);
+        assert_eq!(empty.page().bubbles.len(), 1);
+        let mut reader = reader_view::Reader::book(&empty);
+        for _ in 0..36 {
+            ctx0.frame(&mut screen0, &mut reader);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        snap(&mut screen0, "reading.png");
+        reader_view::test_local(dir, &file);
         let mut app = Window::new(dir).unwrap();
         assert!(app.ed.error.is_empty(), "{}", app.ed.error);
         let mut ctx = cpui::Context::new(cpui::Theme::light());
-        let mut screen = cpui::Offscreen::new(1200., 760., 1.).unwrap();
+        let mut screen = cpui::Offscreen::new(1200., 1040., 1.).unwrap();
         if std::env::var_os("LAB_FULL_EXPORT").is_some() {
             let out = dir.join("complete");
             let n = app.ed.source.book.pages.len();
@@ -623,6 +969,38 @@ mod tests {
             eprintln!("{} pairs in {:.2}s", n, start.elapsed().as_secs_f32());
         }
         let i = app.ed.view.index;
+        app.studio.mock(&app.ed);
+        {
+            let art = app.ed.page().panels[0].clone();
+            let mut draft = Editor::open(&shelf::create(dir, "返稿", None).unwrap()).unwrap();
+            let result = manga_core::Take {
+                image: art.image.clone().unwrap(),
+                generation: None,
+                framing: None,
+                crop: None,
+            };
+            draft.insert(false);
+            let active = draft.page().id.clone();
+            draft.receive("page-1", "frame-1", result.clone()).unwrap();
+            draft.receive("page-1", "frame-1", result).unwrap();
+            assert_eq!(draft.page().id, active);
+            assert_eq!(draft.source.page(0).panels[0].candidates.len(), 1);
+            assert!(draft.save());
+            let mut db = manga_core::Project::open(&draft.root, true).unwrap();
+            let mut p = draft.page().clone();
+            p.title = "外部改稿".into();
+            db.apply(
+                manga_core::Patch {
+                    base_revision: draft.revision,
+                    message: "update".into(),
+                    operations: vec![manga_core::Operation::ReplacePage { page: p }],
+                },
+                false,
+            )
+            .unwrap();
+            assert!(draft.refresh_external().unwrap());
+            assert_eq!(draft.page().title, "外部改稿")
+        }
         let rev = app.ed.revision;
         app.ed.add();
         for _ in 0..100 {
@@ -657,7 +1035,7 @@ mod tests {
         app.ed.end_drag();
         assert_ne!(app.ed.page().bubbles.last().unwrap().tail, b.tail);
         assert_eq!(app.ed.page().bubbles.last().unwrap().center, b.center);
-        ctx.input.pointer = Some((968., 262.));
+        ctx.input.pointer = Some((968., 296.));
         ctx.input.down = true;
         ctx.input.pressed = true;
         ctx.frame(&mut screen, &mut app);
@@ -735,7 +1113,7 @@ mod tests {
                 .unwrap();
         }
         let num = app.ed.generation;
-        ctx.input.pointer = Some((1005., 747.));
+        ctx.input.pointer = Some((1005., 890.));
         ctx.input.down = true;
         ctx.input.pressed = true;
         ctx.frame(&mut screen, &mut app);

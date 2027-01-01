@@ -78,3 +78,7 @@
 ## Preview 8
 
 额度从当前渠道的订阅接口取得。Generator 按任务快照预估费用，在生成请求前重新核实免费资格，自动任务和第二渠道沿用免费限制。额度组件与队列提示通过 React Portal 分别挂在页栏和画布上，不改变当前选区和输入焦点。Anlas 余额与 Opus 余量分开显示。
+
+## CPUI 03
+
+Windows 原生入口在 native-lab/src/bin/editor.rs。shelf.rs 管理工程和文件夹，reader_view.rs 按可见页面请求阅读预览，studio.rs 管理本机偏好、额度和单通道队列。spec.rs 对应 ui/src/generation.ts，调用共用的 manga-nai 客户端。凭据、网络请求、订阅判断和词库查询由两个桌面端共享，工程操作、散图备份和替换校验在 manga-core。旧版 Tauri 继续可构建。功能边界与运行方式见 [CPUI 03](../native-lab/CPUI-03.md)。

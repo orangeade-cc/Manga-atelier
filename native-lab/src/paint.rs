@@ -189,9 +189,14 @@ pub fn preflight(src: &Source, ids: &[usize], dir: &Path) -> Result<(), String> 
         };
         let reason = if u64::from(p.width) * u64::from(p.height) > 32_000_000 {
             "画布超过 3200 万像素"
-        } else if p.bubbles.iter().any(|b| !b.hidden && b.sticker.is_some()) || !p.stack.is_empty()
+        } else if p
+            .bubbles
+            .iter()
+            .filter(|b| !b.hidden)
+            .filter_map(|b| b.sticker.as_ref())
+            .any(|name| decode(&root, name).is_none())
         {
-            "贴图或叠层需完整版导出"
+            "贴图缺失或不支持"
         } else if frames.iter().any(|f| {
             f.image.as_ref().is_none_or(|name| {
                 let file = root.join(name);
@@ -214,6 +219,24 @@ pub fn preflight(src: &Source, ids: &[usize], dir: &Path) -> Result<(), String> 
 pub fn export(src: &Source, i: usize, number: usize, dir: &Path, out: &Path) -> Result<(), String> {
     let p = src.page(i);
     preflight(src, &[i], dir)?;
+    let mut pix = render(src, i, number, dir)?;
+    for sub in ["原稿", "打码稿"] {
+        if sub == "打码稿" {
+            mosaic(&mut pix, p)
+        }
+        let folder = out.join(sub);
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        pix.save_png(folder.join(filename(number, p)))
+            .map_err(|e| e.to_string())?
+    }
+    Ok(())
+}
+
+pub fn render(src: &Source, i: usize, number: usize, dir: &Path) -> Result<Pixmap, String> {
+    let p = src.page(i);
+    if u64::from(p.width) * u64::from(p.height) > 32_000_000 {
+        return Err("图片过大".into());
+    }
     let mut pix = Pixmap::new(p.width, p.height).ok_or("无效画布")?;
     pix.fill(Color::WHITE);
     let assets = dir
@@ -235,14 +258,81 @@ pub fn export(src: &Source, i: usize, number: usize, dir: &Path, out: &Path) -> 
     }
     draw_ink(&mut pix, p);
     src.lettering(i, &mut pix);
-    for sub in ["原稿", "打码稿"] {
-        if sub == "打码稿" {
-            mosaic(&mut pix, p)
-        }
-        let folder = out.join(sub);
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        pix.save_png(folder.join(filename(number, p)))
-            .map_err(|e| e.to_string())?
+    Ok(pix)
+}
+pub fn loose(path: &Path, p: &Page, limit: u32) -> Result<Pixmap, String> {
+    let root = path
+        .parent()
+        .ok_or("无目录")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let mut pix = decode(
+        &root,
+        path.file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("文件名无效")?,
+    )
+    .ok_or("图片解码失败")?;
+    if pix.width() > limit {
+        let scale = limit as f32 / pix.width() as f32;
+        let mut small = Pixmap::new(limit, (pix.height() as f32 * scale).round().max(1.) as u32)
+            .ok_or("图片尺寸无效")?;
+        small.draw_pixmap(
+            0,
+            0,
+            pix.as_ref(),
+            &PixmapPaint {
+                quality: tiny_skia::FilterQuality::Bilinear,
+                ..Default::default()
+            },
+            Transform::from_scale(scale, scale),
+            None,
+        );
+        pix = small;
     }
-    Ok(())
+    mosaic(&mut pix, p);
+    Ok(pix)
+}
+pub fn save_local(
+    path: &Path,
+    p: &Page,
+    version: &str,
+    output: Option<&Path>,
+) -> Result<String, String> {
+    use manga_core::photo;
+    if photo::version(path)? != version {
+        return Err("原图已在外部修改".into());
+    }
+    let pix = loose(path, p, u32::MAX)?;
+    if let Some(dir) = output {
+        let png = pix.encode_png().map_err(|e| e.to_string())?;
+        return photo::save_copy(
+            dir,
+            path.file_name()
+                .and_then(|v| v.to_str())
+                .ok_or("文件名无效")?,
+            &png,
+        );
+    }
+    let bytes = if photo::ext(path) == "png" {
+        pix.encode_png().map_err(|e| e.to_string())?
+    } else {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let fmt = image::ImageFormat::from_path(path).map_err(|e| e.to_string())?;
+        let mut raw =
+            image::RgbaImage::from_raw(pix.width(), pix.height(), pix.take()).ok_or("图片无效")?;
+        for pixel in raw.pixels_mut() {
+            let a = pixel[3];
+            if a != 0 && a != 255 {
+                for k in 0..3 {
+                    pixel[k] = (pixel[k] as u32 * 255 / a as u32).min(255) as u8
+                }
+            }
+        }
+        image::DynamicImage::ImageRgba8(raw)
+            .write_to(&mut bytes, fmt)
+            .map_err(|e| e.to_string())?;
+        bytes.into_inner()
+    };
+    photo::replace(path, version, &bytes)
 }

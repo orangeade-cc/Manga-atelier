@@ -28,6 +28,7 @@ pub struct View {
     pub index: usize,
     pub zoom: f32,
     pub pan: (f32, f32),
+    pub dark: bool,
     pub overview: bool,
     pub grid_start: usize,
     pub active: usize,
@@ -95,6 +96,7 @@ impl Default for View {
             index: 1,
             zoom: 1.,
             pan: (0., 0.),
+            dark: false,
             overview: false,
             grid_start: 0,
             active: 0,
@@ -240,7 +242,33 @@ impl View {
         self.build(src, w, h, Some(backend))
     }
     pub fn canvas(&mut self, src: &Source, w: f32, h: f32) {
-        self.build(src, w + 272., h, None)
+        self.build(src, w + 272., h, None);
+        if self.dark {
+            for op in &mut self.ops {
+                match op {
+                    Op::Rect(_, c, _) => {
+                        *c = match *c {
+                            WHITE => 0x24272f,
+                            BG => 0x20232a,
+                            LINE => 0x414752,
+                            SOFT => 0x203e6c,
+                            0xdce1e8 => 0x12151a,
+                            0xeef1f5 => 0x343944,
+                            other => other,
+                        }
+                    }
+                    Op::Text(_, _, _, c, _) => {
+                        *c = match *c {
+                            INK => 0xf0f1f4,
+                            SUB => 0xb6c1d3,
+                            BLUE => 0x7cafff,
+                            other => other,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     fn build(&mut self, src: &Source, w: f32, h: f32, backend: Option<&str>) {
         self.ops.clear();

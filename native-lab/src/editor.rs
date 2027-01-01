@@ -77,7 +77,7 @@ pub struct Editor {
     pub generation: u64,
     pub error: String,
     project: Project,
-    lock: File,
+    _lock: File,
     live: Option<Live>,
     published: Option<Publication>,
     original: BTreeMap<usize, Page>,
@@ -94,7 +94,8 @@ fn base_changed(a: &Page, b: &Page) -> bool {
     fn visible(f: &Panel) -> impl PartialEq + '_ {
         (&f.image, f.rect, f.crop, f.framing, f.border, &f.polygon)
     }
-    a.whole != b.whole
+    a.stack != b.stack
+        || a.whole != b.whole
         || a.ink != b.ink
         || a.panels
             .iter()
@@ -114,7 +115,7 @@ impl Editor {
             .map_err(|_| "工程正在其他窗口编辑".to_owned())?;
         let project = Project::open(dir, true).map_err(|e| e.to_string())?;
         let state = project.snapshot(None).map_err(|e| e.to_string())?;
-        let source = Source::from_book(state.book)?;
+        let source = Source::from_book(state.book)?.with_assets(dir);
         let mut view = View::default();
         view.index = view.index.min(source.book.pages.len() - 1);
         let (live, error) = match Live::start(dir) {
@@ -125,7 +126,7 @@ impl Editor {
             source,
             view,
             project,
-            lock,
+            _lock: lock,
             revision: state.revision,
             generation: 0,
             error,
@@ -248,7 +249,10 @@ impl Editor {
             self.original.entry(i).or_insert_with(|| slot.clone());
             let rebuild = match &prev {
                 Step::Page(page) => {
-                    page.panels != slot.panels || page.full != slot.full || page.whole != slot.whole
+                    page.stack != slot.stack
+                        || page.panels != slot.panels
+                        || page.full != slot.full
+                        || page.whole != slot.whole
                 }
                 Step::Grid(_) => false,
                 Step::Pop(mask) | Step::Push(mask, _) => !*mask,
@@ -373,7 +377,7 @@ impl Editor {
                 .enumerate()
                 .rev()
                 .find_map(|(id, b)| {
-                    if b.hidden || b.locked || b.sticker.is_some() {
+                    if b.hidden || b.locked {
                         return None;
                     }
                     let l = Layout::new(b);
@@ -462,7 +466,13 @@ impl Editor {
             return Err("请先选择画格".into());
         }
         let data = std::fs::read(file).map_err(|e| e.to_string())?;
-        let name = manga_core::import_image(&self.root, &data).map_err(|e| e.to_string())?;
+        self.import_bytes(&data)
+    }
+    pub fn import_bytes(&mut self, data: &[u8]) -> Result<(), String> {
+        if self.panel().is_none() {
+            return Err("请先选中画格".into());
+        }
+        let name = manga_core::import_image(&self.root, data).map_err(|e| e.to_string())?;
         self.frame_edit(|f| {
             adopt(
                 f,
@@ -483,6 +493,33 @@ impl Editor {
                 adopt(f, take)
             }
         })
+    }
+    pub fn sticker(&mut self, path: &Path) -> Result<(), String> {
+        let size = image::image_dimensions(path).map_err(|e| e.to_string())?;
+        self.sticker_bytes(&std::fs::read(path).map_err(|e| e.to_string())?, size)
+    }
+    pub fn sticker_bytes(&mut self, data: &[u8], (w, h): (u32, u32)) -> Result<(), String> {
+        let ratio = w as f64 / h as f64;
+        if !(0.001..=1000.).contains(&ratio) {
+            return Err("贴图比例无效".into());
+        }
+        let name = manga_core::import_image(&self.root, data).map_err(|e| e.to_string())?;
+        let width = (self.page().width / 3).clamp(6, 16384);
+        self.add();
+        let b = self.source.book.pages[self.view.index]
+            .bubbles
+            .last_mut()
+            .unwrap();
+        b.sticker = Some(name);
+        b.text.clear();
+        b.ratio = Some(ratio);
+        b.style = Some(manga_core::Lettering {
+            size: width as u16,
+            tail: false,
+            shape: Shape::Text,
+            ..default_style()
+        });
+        Ok(())
     }
     pub fn remove_bubble(&mut self) {
         if let Some(index) = self.selected.take() {
@@ -515,18 +552,115 @@ impl Editor {
             }
         }
     }
-    pub fn launch_desktop(&self, exe: &Path) -> Result<(), String> {
-        if self.dirty() {
-            return Err("请先保存工程".into());
+    pub fn refresh_external(&mut self) -> Result<bool, String> {
+        if self.project.current_revision().map_err(|e| e.to_string())? == self.revision {
+            return Ok(false);
         }
-        self.lock.unlock().map_err(|e| e.to_string())?;
-        if let Err(e) = std::process::Command::new(exe).arg(&self.root).spawn() {
-            self.lock
-                .try_lock()
-                .map_err(|_| "工程已由其他窗口接管".to_owned())?;
-            return Err(e.to_string());
+        if self.dirty() || self.held() {
+            return Err("磁盘工程有更新，保留当前草稿".into());
         }
-        Ok(())
+        let state = self.project.snapshot(None).map_err(|e| e.to_string())?;
+        if state.book.pages.is_empty() {
+            return Err("外部工程为空".into());
+        }
+        let id = &self.page().id;
+        let i = state
+            .book
+            .pages
+            .iter()
+            .position(|p| &p.id == id)
+            .unwrap_or_default();
+        let selected = self.selected.and_then(|k| self.page().bubbles.get(k));
+        self.selected = selected.and_then(|b| {
+            state.book.pages[i]
+                .bubbles
+                .iter()
+                .position(|v| v.id == b.id && !v.hidden && !v.locked)
+        });
+        self.view.active = self
+            .page()
+            .panels
+            .get(self.view.active)
+            .and_then(|f| state.book.pages[i].panels.iter().position(|v| v.id == f.id))
+            .unwrap_or_default();
+        self.history
+            .retain(|(k, _), _| state.book.pages.get(*k) == self.source.book.pages.get(*k));
+        self.revision = state.revision;
+        self.source.book = state.book;
+        self.view.index = i;
+        self.reordered = true;
+        self.generation += 1;
+        self.typing = None;
+        Ok(true)
+    }
+    pub fn pending(&self) -> Result<Vec<manga_core::Request>, String> {
+        self.project.requests().map_err(|e| e.to_string())
+    }
+    pub fn claim(&self, id: i64, status: &str) -> bool {
+        self.project.claim(id, status).unwrap_or(false)
+    }
+    pub fn receive(&mut self, page: &str, id: &str, take: Take) -> Result<usize, String> {
+        let i = self
+            .source
+            .book
+            .pages
+            .iter()
+            .position(|p| p.id == page)
+            .ok_or("页面已移除")?;
+        let p = &mut self.source.book.pages[i];
+        let before = p.clone();
+        let f = p
+            .panels
+            .iter_mut()
+            .chain(p.full.iter_mut())
+            .find(|f| f.id == id)
+            .ok_or("目标已移除")?;
+        let first = f.image.is_none();
+        if first {
+            adopt(f, take);
+            p.review = None
+        } else {
+            f.candidates.insert(0, take)
+        }
+        self.original.entry(i).or_insert(before);
+        self.generation += 1;
+        self.dirty_since.get_or_insert_with(Instant::now);
+        // New takes are external results. Keep them when undoing older text and layout edits.
+        if let Some(history) = self.history.get_mut(&(i, false)) {
+            let current = p
+                .panels
+                .iter()
+                .chain(p.full.iter())
+                .find(|f| f.id == id)
+                .unwrap();
+            for step in history.past.iter_mut().chain(history.future.iter_mut()) {
+                if let Step::Page(old) = step
+                    && let Some(target) = old
+                        .panels
+                        .iter_mut()
+                        .chain(old.full.iter_mut())
+                        .find(|t| t.id == id)
+                {
+                    if first && target.image.is_none() {
+                        target.image.clone_from(&current.image);
+                        target.generation.clone_from(&current.generation);
+                    } else if first {
+                        target.candidates.insert(
+                            0,
+                            Take {
+                                image: current.image.clone().unwrap(),
+                                generation: current.generation.clone(),
+                                crop: None,
+                                framing: None,
+                            },
+                        );
+                    } else {
+                        target.candidates.insert(0, current.candidates[0].clone())
+                    }
+                }
+            }
+        }
+        Ok(i)
     }
     pub fn enqueue(&mut self, missing: bool) -> Result<usize, String> {
         if !self.save() {
@@ -623,6 +757,16 @@ impl Editor {
             to,
         )
     }
+    pub fn remove_page(&mut self) {
+        if self.source.book.pages.len() > 1 && self.checkpoint() {
+            self.sequence(
+                Operation::RemovePage {
+                    page_id: self.page().id.clone(),
+                },
+                self.view.index.min(self.source.book.pages.len() - 2),
+            );
+        }
+    }
     pub fn insert(&mut self, copy: bool) {
         let mut p = self.page().clone();
         p.id = (1..)
@@ -687,6 +831,43 @@ impl Editor {
             p.stack.retain(|id| id != &f.id)
         });
         self.view.active = k.saturating_sub(1)
+    }
+    pub fn history(&self) -> Result<Vec<manga_core::Version>, String> {
+        self.project.history().map_err(|e| e.to_string())
+    }
+    pub fn restore(&mut self, rev: i64) {
+        match self.project.snapshot(Some(rev)) {
+            Ok(s) if !s.book.pages.is_empty() => {}
+            _ => {
+                self.error = "无法恢复空版本".into();
+                return;
+            }
+        }
+        if !self.checkpoint() {
+            return;
+        }
+        match self.project.checkpoint(self.revision, rev, "恢复版本") {
+            Ok(s) => {
+                self.revision = s.revision;
+                self.source.book = s.book;
+                self.history.clear();
+                self.reordered = true;
+                self.generation += 1;
+                self.navigate(Action::Goto(0));
+            }
+            Err(e) => self.error = e.to_string(),
+        }
+    }
+    pub fn sync_artist(&mut self, r: manga_core::Recipe) {
+        self.end_drag();
+        let current = self.view.index;
+        for i in 0..self.source.book.pages.len() {
+            self.view.index = i;
+            let old = self.page().clone();
+            self.source.book.pages[i].artist = Some(r.clone());
+            self.changed(old, false)
+        }
+        self.view.index = current;
     }
     pub fn checkpoint(&mut self) -> bool {
         if !self.save() {
@@ -771,7 +952,7 @@ fn adopt(f: &mut Panel, t: Take) {
     f.generation = t.generation;
 }
 
-fn blank_panel(id: String, rect: [f64; 4]) -> Panel {
+pub fn blank_panel(id: String, rect: [f64; 4]) -> Panel {
     Panel {
         id,
         rect,

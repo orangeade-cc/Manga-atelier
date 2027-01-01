@@ -1,0 +1,865 @@
+use super::*;
+use manga_core::{Generation, Page, Panel, Recipe, Take};
+use serde_json::Value;
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::mpsc::{self, Receiver},
+    time::Instant,
+};
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct Preferences {
+    pub gateways: Vec<String>,
+    pub route: Option<String>,
+    pub artists: Vec<Recipe>,
+    pub roles: Vec<Recipe>,
+    pub recent: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    pub default_artist: Option<String>,
+    pub default_style: Option<manga_core::Lettering>,
+    pub auto_agent: bool,
+    pub reconnect: bool,
+    pub translate: bool,
+    pub sidebar: Option<f32>,
+    pub dark: bool,
+    pub notes: bool,
+}
+fn settings_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Manga Atelier").join("native.json"))
+}
+impl Preferences {
+    pub fn read() -> Self {
+        settings_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+    pub fn persist(&self) -> Result<(), String> {
+        if let Some(path) = settings_path() {
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            std::fs::write(
+                &tmp,
+                serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
+            )
+            .and_then(|()| std::fs::rename(tmp, path))
+            .map_err(|e| e.to_string())?
+        }
+        Ok(())
+    }
+}
+#[derive(Clone)]
+struct Job {
+    page: String,
+    id: String,
+    label: String,
+    spec: Generation,
+    guide: Option<Page>,
+    manual: bool,
+    ticket: Option<i64>,
+    limit: Option<u32>,
+}
+impl Job {
+    fn new(i: usize, p: &Page, f: &Panel, manual: bool) -> Result<Self, String> {
+        let spec = spec::build(p, f)?;
+        let guide = (p.whole && p.guide.is_some_and(|v| v > 0.)).then(|| p.clone());
+        let label = format!(
+            "P{:02} · {}",
+            i + 1,
+            if p.whole {
+                "整页".into()
+            } else {
+                format!(
+                    "格 {}",
+                    p.panels
+                        .iter()
+                        .position(|x| x.id == f.id)
+                        .unwrap_or_default()
+                        + 1
+                )
+            }
+        );
+        Ok(Self {
+            page: p.id.clone(),
+            id: f.id.clone(),
+            label,
+            spec,
+            guide,
+            manual,
+            ticket: None,
+            limit: None,
+        })
+    }
+    fn free(&self, q: &Value) -> bool {
+        spec::free(&self.spec, q, self.guide.is_some())
+    }
+}
+#[derive(Default, PartialEq, Copy, Clone)]
+pub enum Section {
+    #[default]
+    Main,
+    Queue,
+    Settings,
+    Styles,
+    Batch,
+    Templates,
+    Layers,
+    Commands,
+    Versions,
+    Roles,
+}
+struct Reply {
+    quota: Value,
+    result: Result<Option<String>, String>,
+}
+pub struct Studio {
+    pub prefs: Preferences,
+    pub section: Section,
+    pub message: String,
+    url: String,
+    secret: String,
+    quota: Value,
+    count: usize,
+    queue: VecDeque<Job>,
+    running: Option<Job>,
+    rx: Option<Receiver<Reply>>,
+    log: VecDeque<(String, bool)>,
+    confirm: Vec<Job>,
+    chosen: HashSet<(String, String)>,
+    started: Instant,
+    reconnect: bool,
+    paused: HashSet<(String, String)>,
+    polled: Instant,
+    requests: Vec<manga_core::Request>,
+    pub search: String,
+    pub role: usize,
+    pub hints: [tags::Hints; 3],
+    pub restore: Option<i64>,
+}
+impl Default for Studio {
+    fn default() -> Self {
+        let prefs = Preferences::read();
+        Self {
+            url: prefs.route.clone().unwrap_or_default(),
+            prefs,
+            section: Section::Main,
+            message: String::new(),
+            secret: String::new(),
+            quota: Value::Null,
+            count: 1,
+            queue: VecDeque::new(),
+            running: None,
+            rx: None,
+            log: VecDeque::new(),
+            confirm: vec![],
+            chosen: HashSet::new(),
+            started: Instant::now(),
+            reconnect: true,
+            paused: HashSet::new(),
+            polled: Instant::now(),
+            requests: vec![],
+            search: String::new(),
+            role: 0,
+            hints: Default::default(),
+            restore: None,
+        }
+    }
+}
+impl Studio {
+    pub fn busy(&self) -> bool {
+        self.rx.is_some() || !self.queue.is_empty()
+    }
+    pub fn save_settings(&mut self) {
+        if let Err(e) = self.prefs.persist() {
+            self.message = e
+        }
+    }
+    fn connect(&mut self, route: Option<String>) {
+        if self.busy() {
+            return;
+        }
+        if let Err(e) = manga_nai::address(route.as_deref()) {
+            self.message = e;
+            return;
+        }
+        self.prefs.reconnect = false;
+        self.prefs.route = route.clone();
+        if let Some(address) = &route
+            && !self.prefs.gateways.contains(address)
+        {
+            self.prefs.gateways.push(address.clone())
+        }
+        self.url = route.clone().unwrap_or_default();
+        self.quota = Value::Null;
+        self.save_settings();
+        self.message = "正在查询额度…".into();
+        let key = std::mem::take(&mut self.secret);
+        self.dispatch(None, PathBuf::new(), key);
+    }
+    fn dispatch(&mut self, job: Option<Job>, dir: PathBuf, key: String) {
+        let route = self.prefs.route.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.running = job.clone();
+        self.started = Instant::now();
+        std::thread::spawn(move || {
+            let mut quota = Value::Null;
+            let result = manga_nai::runtime().and_then(|rt| {
+                rt.block_on(async {
+                    quota = manga_nai::subscription(route.clone(), key.clone()).await?;
+                    if !key.is_empty() && job.is_none() {
+                        manga_nai::credential(route.clone(), "save".into(), key.clone()).await?;
+                    }
+                    let Some(job) = job else { return Ok(None) };
+                    if !job.free(&quota) {
+                        let Some(limit) = job.limit else {
+                            return Err("免费条件未满足，未发送".into());
+                        };
+                        if spec::estimate(&job.spec, &quota) > limit {
+                            return Err("费用变化，未发送".into());
+                        }
+                    }
+                    let payload = spec::payload(&job.spec, job.guide.as_ref(), &dir)?;
+                    let file =
+                        manga_nai::generate(&dir, route.clone(), key.clone(), payload).await?;
+                    if let Ok(updated) = manga_nai::subscription(route, key).await {
+                        quota = updated
+                    }
+                    Ok(Some(file))
+                })
+            });
+            let _ = tx.send(Reply { quota, result });
+        });
+    }
+    fn log(&mut self, label: String, ok: bool) {
+        self.message = label.clone();
+        self.log.push_front((label, ok));
+        self.log.truncate(80);
+    }
+    fn queue_jobs(&mut self, ed: &Editor, paid: bool) {
+        let mut held = vec![];
+        for mut j in self.confirm.drain(..) {
+            if !j.free(&self.quota) {
+                if !paid || self.quota.is_null() {
+                    held.push(j);
+                    continue;
+                }
+                j.limit = Some(spec::estimate(&j.spec, &self.quota))
+            }
+            if let Some(id) = j.ticket
+                && !ed.claim(id, "claimed")
+            {
+                continue;
+            }
+            if j.manual {
+                let pos = self
+                    .queue
+                    .iter()
+                    .position(|q| !q.manual)
+                    .unwrap_or(self.queue.len());
+                self.queue.insert(pos, j)
+            } else {
+                self.queue.push_back(j)
+            }
+        }
+        self.confirm = held;
+        self.message = format!("排队 {} 张", self.queue.len());
+        if !self.confirm.is_empty() {
+            self.section = Section::Queue
+        }
+    }
+    pub fn submit(&mut self, ed: &Editor, mode: &str) {
+        if !self.confirm.is_empty() {
+            self.section = Section::Queue;
+            return;
+        }
+        let manual = mode == "manual";
+        let mut jobs = vec![];
+        let mut skipped = 0;
+        for (i, p) in ed.source.book.pages.iter().enumerate() {
+            let frames = if p.whole {
+                p.full.as_slice()
+            } else {
+                p.panels.as_slice()
+            };
+            for f in frames {
+                let ticket = self
+                    .requests
+                    .iter()
+                    .find(|r| r.revision == ed.revision && r.page == p.id && r.panel == f.id);
+                let yes = match mode {
+                    "manual" => i == ed.view.index && ed.panel().is_some_and(|v| v.id == f.id),
+                    "missing" => f.image.is_none(),
+                    "agent" => ticket.is_some() && !ed.dirty(),
+                    _ => self.chosen.contains(&(p.id.clone(), f.id.clone())),
+                };
+                if !yes {
+                    continue;
+                }
+                if !manual
+                    && self
+                        .running
+                        .iter()
+                        .chain(&self.queue)
+                        .any(|j| j.id == f.id && j.page == p.id)
+                {
+                    continue;
+                }
+                for _ in 0..if manual { self.count } else { 1 } {
+                    match Job::new(i, p, f, manual) {
+                        Ok(mut j) => {
+                            if mode == "agent" {
+                                j.ticket = ticket.map(|r| r.id);
+                                j.label.push_str(" · Agent")
+                            }
+                            jobs.push(j)
+                        }
+                        Err(e) => {
+                            if manual {
+                                self.message = e;
+                                return;
+                            }
+                            skipped += 1
+                        }
+                    }
+                }
+            }
+        }
+        if jobs.is_empty() {
+            self.message = format!("无可提交任务 · 无效 {skipped}");
+            return;
+        }
+        self.confirm = jobs;
+        if self.quota.is_null() {
+            self.section = Section::Settings;
+            self.message = "请先连接渠道并查询额度".into();
+            return;
+        }
+        if self.confirm.iter().all(|j| j.free(&self.quota)) || mode == "agent" {
+            self.queue_jobs(ed, false)
+        } else {
+            self.section = Section::Queue
+        }
+        if skipped > 0 {
+            self.message += &format!(" · 跳过 {skipped} 个无效目标")
+        }
+    }
+    pub fn poll(&mut self, ed: &mut Editor, cache: &mut Stream, ui: &mut Ui<'_>) {
+        if self.reconnect {
+            self.reconnect = false;
+            if self.prefs.reconnect && !cfg!(test) && self.rx.is_none() {
+                self.dispatch(None, PathBuf::new(), String::new())
+            }
+        }
+        if let Some(rx) = &self.rx {
+            let reply = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(Reply {
+                    quota: Value::Null,
+                    result: Err("工作线程已结束".into()),
+                }),
+            };
+            if let Some(reply) = reply {
+                self.rx = None;
+                self.quota = reply.quota;
+                let job = self.running.take();
+                let label = job.as_ref().map(|j| j.label.as_str()).unwrap_or("渠道");
+                match reply.result {
+                    Ok(Some(image)) => {
+                        let j = job.as_ref().unwrap();
+                        match ed.receive(
+                            &j.page,
+                            &j.id,
+                            Take {
+                                image: image.clone(),
+                                generation: Some(j.spec.clone()),
+                                framing: None,
+                                crop: None,
+                            },
+                        ) {
+                            Ok(i) => {
+                                cache.invalidate_page(i);
+                                self.log(format!("{label} · 已完成"), true)
+                            }
+                            Err(e) => self.log(format!("{label} · {e} · {image}"), false),
+                        }
+                    }
+                    Ok(None) => {
+                        self.prefs.reconnect = true;
+                        self.save_settings();
+                        self.message = "已连接".into();
+                        if !self.confirm.is_empty() {
+                            self.section = Section::Queue
+                        }
+                    }
+                    Err(e) => self.log(format!("{label} · {e}"), false),
+                }
+                ui.request_repaint()
+            }
+        }
+        if self.polled.elapsed() > Duration::from_secs(2) {
+            self.polled = Instant::now();
+            if !self.busy() && self.confirm.is_empty() {
+                match ed.refresh_external() {
+                    Ok(true) => {
+                        self.message = "已载入外部更新".into();
+                        ui.request_repaint()
+                    }
+                    Err(e) => self.message = e,
+                    Ok(false) => {}
+                }
+            }
+            if let Ok(list) = ed.pending() {
+                self.requests = list;
+                if self.prefs.auto_agent
+                    && self.confirm.is_empty()
+                    && !self.quota.is_null()
+                    && !self.busy()
+                    && !ed.dirty()
+                    && self.requests.iter().any(|r| r.revision == ed.revision)
+                {
+                    self.submit(ed, "agent")
+                }
+            }
+        }
+        if self.rx.is_none()
+            && let Some(k) = self
+                .queue
+                .iter()
+                .position(|j| !self.paused.contains(&(j.page.clone(), j.id.clone())))
+            && let Some(j) = self.queue.remove(k)
+        {
+            self.dispatch(Some(j), ed.root.clone(), String::new())
+        }
+        ui.request_repaint_after(if self.busy() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(2)
+        });
+    }
+    pub fn changed(&mut self, ed: &Editor, page_scope: bool) {
+        for j in &self.queue {
+            if ed.page().id == j.page && (page_scope || ed.panel().is_some_and(|f| f.id == j.id)) {
+                self.paused.insert((j.page.clone(), j.id.clone()));
+            }
+        }
+    }
+    pub fn decide(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+        if self.paused.is_empty() {
+            return;
+        }
+        ui.text(format!("{} 格已改词，排队中暂停", self.paused.len()));
+        ui.row().w_fill().gap(4).children(|ui| {
+            if ui.button("同步新词").small().clicked() {
+                let mut rerun = vec![];
+                self.queue.retain(|j| {
+                    if !self.paused.contains(&(j.page.clone(), j.id.clone())) {
+                        return true;
+                    }
+                    if let Some((i, p)) = ed
+                        .source
+                        .book
+                        .pages
+                        .iter()
+                        .enumerate()
+                        .find(|(_, p)| p.id == j.page)
+                        && let Some(f) = p.panels.iter().chain(p.full.iter()).find(|f| f.id == j.id)
+                    {
+                        match Job::new(i, p, f, j.manual) {
+                            Ok(job) => rerun.push(job),
+                            Err(e) => self.message = e,
+                        }
+                    }
+                    false
+                });
+                self.paused.clear();
+                self.confirm.extend(rerun);
+                self.section = Section::Queue
+            }
+            if ui.button("保留原词").small().clicked() {
+                self.paused.clear()
+            }
+            if ui.button("取消这些").small().clicked() {
+                self.queue
+                    .retain(|j| !self.paused.contains(&(j.page.clone(), j.id.clone())));
+                self.paused.clear()
+            }
+        });
+    }
+    pub fn bar(&mut self, ui: &mut Ui<'_>) {
+        ui.row().gap(4).w_fill().children(|ui| {
+            let q = self.quota["remaining"]
+                .as_f64()
+                .map(|n| format!("{n:.1}"))
+                .unwrap_or("渠道".into());
+            let count = self.queue.len() + usize::from(self.running.is_some());
+            for (text, tab) in [
+                (q, Section::Settings),
+                ("画风".into(), Section::Styles),
+                (
+                    format!("队列 {}", count + self.requests.len()),
+                    Section::Queue,
+                ),
+                ("版本".into(), Section::Versions),
+            ] {
+                let b = ui.button(text).small().w_fill();
+                if (if self.section == tab { b.primary() } else { b }).clicked() {
+                    self.section = if self.section == tab {
+                        Section::Main
+                    } else {
+                        tab
+                    }
+                }
+            }
+        });
+        if let Some(job) = &self.running {
+            ui.text(format!(
+                "{} · 生成中 {}s",
+                job.label,
+                self.started.elapsed().as_secs()
+            ))
+            .muted();
+        } else if !self.message.is_empty() {
+            ui.text(&self.message).muted();
+        }
+    }
+    pub fn actions(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+        ui.row().w_fill().gap(4).children(|ui| {
+            for i in 1..=4 {
+                let b = ui.button(format!("{i}张")).small().w_fill();
+                if (if self.count == i { b.primary() } else { b }).clicked() {
+                    self.count = i
+                }
+            }
+            if ui.button("生成").primary().clicked() {
+                self.submit(ed, "manual")
+            }
+        });
+        ui.row().w_fill().gap(4).children(|ui| {
+            if ui.button("整话补缺").small().w_fill().clicked() {
+                self.submit(ed, "missing")
+            }
+            if ui.button("选页选格").small().w_fill().clicked() {
+                self.section = Section::Batch
+            }
+            if ui.button("模板").small().w_fill().clicked() {
+                self.section = Section::Templates
+            }
+        });
+    }
+    pub fn settings(&mut self, ui: &mut Ui<'_>, input: &mut bool) {
+        ui.heading("工作台设置");
+        if ui
+            .button(if self.prefs.dark {
+                "浅色外观"
+            } else {
+                "深色外观"
+            })
+            .w_fill()
+            .clicked()
+        {
+            self.prefs.dark = !self.prefs.dark;
+            self.save_settings()
+        }
+        ui.row().gap(4).children(|ui| {
+            if ui.button("导出偏好…").small().clicked() {
+                ui.show_file_dialog(
+                    "prefs-out",
+                    cpui::FileDialog::save_file().file_name("atelier.json"),
+                )
+            }
+            if ui.button("导入偏好…").small().clicked() {
+                ui.show_file_dialog(
+                    "prefs-in",
+                    cpui::FileDialog::open_file().filter("工作台配置", &["json"]),
+                )
+            }
+        });
+        if let Some(path) = ui.file_dialog_result("prefs-out").and_then(|v| v.first()) {
+            let pref = Preferences {
+                artists: self.prefs.artists.clone(),
+                roles: self.prefs.roles.clone(),
+                default_artist: self.prefs.default_artist.clone(),
+                default_style: self.prefs.default_style.clone(),
+                sidebar: self.prefs.sidebar,
+                dark: self.prefs.dark,
+                ..Default::default()
+            };
+            self.message = match std::fs::write(path, serde_json::to_vec_pretty(&pref).unwrap()) {
+                Ok(()) => "已导出偏好".into(),
+                Err(e) => e.to_string(),
+            }
+        }
+        if let Some(path) = ui.file_dialog_result("prefs-in").and_then(|v| v.first()) {
+            if let Some(v) = std::fs::read(path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Preferences>(&b).ok())
+            {
+                self.prefs.artists = v.artists;
+                self.prefs.roles = v.roles;
+                self.prefs.default_artist = v.default_artist;
+                self.prefs.default_style = v.default_style;
+                self.prefs.sidebar = v.sidebar;
+                self.prefs.dark = v.dark;
+                self.save_settings()
+            } else {
+                self.message = "偏好文件格式错误".into()
+            }
+        }
+        let mut width = self.prefs.sidebar.unwrap_or(WIDTH);
+        ui.text(format!("侧栏宽度 · {:.0}", width));
+        ui.slider(&mut width, 304.0..=520.0).w_fill();
+        if width != self.prefs.sidebar.unwrap_or(WIDTH) {
+            self.prefs.sidebar = Some(width);
+            self.save_settings()
+        }
+        if ui
+            .button(if self.prefs.translate {
+                "✓ Google 在线补译"
+            } else {
+                "启用 Google 在线补译"
+            })
+            .clicked()
+        {
+            self.prefs.translate = !self.prefs.translate;
+            self.save_settings()
+        }
+        ui.heading("生成渠道");
+        if ui
+            .button("NovelAI 官方")
+            .disabled(self.busy())
+            .w_fill()
+            .clicked()
+        {
+            self.secret.clear();
+            self.connect(None)
+        }
+        for address in self.prefs.gateways.clone() {
+            if ui.button(&address).disabled(self.busy()).w_fill().clicked() {
+                self.secret.clear();
+                self.connect(Some(address))
+            }
+        }
+        *input |= ui
+            .text_input(&mut self.url)
+            .placeholder("HTTPS 网关 · 留空为官方")
+            .w_fill()
+            .response()
+            .focused();
+        *input |= ui
+            .text_input(&mut self.secret)
+            .password()
+            .placeholder("Key · 留空沿用已存凭据")
+            .w_fill()
+            .response()
+            .focused();
+        if ui
+            .button("连接并查询额度")
+            .primary()
+            .disabled(self.busy())
+            .w_fill()
+            .clicked()
+        {
+            self.connect((!self.url.trim().is_empty()).then(|| self.url.trim().to_owned()))
+        }
+        if self.prefs.reconnect && ui.button("关闭自动连接").small().clicked() {
+            self.prefs.reconnect = false;
+            self.save_settings()
+        }
+        if !self.quota.is_null() {
+            ui.text(format!("余额 {} Anlas", self.quota["balance"]));
+            ui.text(format!(
+                "Opus   {} / {}",
+                self.quota["remaining"], self.quota["capacity"]
+            ));
+        }
+        if ui
+            .button(if self.prefs.auto_agent {
+                "✓ Agent 自动跑免费任务"
+            } else {
+                "Agent 自动跑免费任务"
+            })
+            .clicked()
+        {
+            self.prefs.auto_agent = !self.prefs.auto_agent;
+            self.save_settings()
+        }
+    }
+    #[cfg(test)]
+    pub fn mock(&mut self, ed: &Editor) {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        self.prefs.route = Some(format!("http://{}/nai", server.local_addr().unwrap()));
+        let bytes = std::fs::read(ed.root.join("assets/station.png")).unwrap();
+        let handle = std::thread::spawn(move || {
+            for i in 0..3 {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut headers = vec![];
+                while !headers.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    conn.read_exact(&mut byte).unwrap();
+                    headers.push(byte[0])
+                }
+                let headers = String::from_utf8(headers).unwrap().to_lowercase();
+                assert!(headers.contains("authorization: bearer demo"));
+                let data = if i == 1 {
+                    assert!(headers.starts_with("post /nai/ai/generate-image"));
+                    let len = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    let mut body = vec![0; len];
+                    conn.read_exact(&mut body).unwrap();
+                    let v: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(v["parameters"]["n_samples"], 1);
+                    assert_eq!(v["action"], "generate");
+                    bytes.clone()
+                } else {
+                    assert!(headers.starts_with("get /nai/user/subscription"));
+                    serde_json::json!({"tier":3,"active":true,"usage":{"percent":50,"isNegative":false}}).to_string().into_bytes()
+                };
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    data.len()
+                )
+                .unwrap();
+                conn.write_all(&data).unwrap()
+            }
+        });
+        let job = Job::new(ed.view.index, ed.page(), ed.panel().unwrap(), true).unwrap();
+        self.dispatch(Some(job), ed.root.clone(), "demo".into());
+        let reply = self
+            .rx
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap();
+        assert!(reply.result.unwrap().is_some());
+        handle.join().unwrap();
+        self.running = None;
+        self.prefs.route = None;
+    }
+    pub fn queue_view(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+        if !self.confirm.is_empty() {
+            let free = self.confirm.iter().filter(|j| j.free(&self.quota)).count();
+            ui.text(format!("待确认 {} 张  ·  免费 {free}", self.confirm.len()));
+            let cost: u32 = self
+                .confirm
+                .iter()
+                .map(|j| spec::estimate(&j.spec, &self.quota))
+                .sum();
+            let unquoted = self.quota.is_null();
+            let guide = self.confirm.iter().any(|j| j.guide.is_some());
+            if ui
+                .button(format!("只跑免费 {free} 张"))
+                .disabled(free == 0)
+                .clicked()
+            {
+                self.queue_jobs(ed, false)
+            }
+            if ui
+                .button(if unquoted {
+                    "费用待核对".into()
+                } else if guide {
+                    "确认含引导图的未知费用并生成".into()
+                } else {
+                    format!("全部生成 · 预计 {cost} Anlas")
+                })
+                .disabled(unquoted)
+                .clicked()
+            {
+                self.queue_jobs(ed, true)
+            }
+            if ui.button("放弃待确认任务").clicked() {
+                self.confirm.clear()
+            }
+            for j in &self.confirm {
+                ui.text(format!(
+                    "{}  ·  {} × {}  ·  {} Anlas",
+                    j.label,
+                    j.spec.width,
+                    j.spec.height,
+                    spec::estimate(&j.spec, &self.quota)
+                ))
+                .muted();
+            }
+        }
+        if !self.requests.is_empty() && ui.button("读取 Agent 任务").clicked() {
+            self.submit(ed, "agent")
+        }
+        if !self.queue.is_empty() && ui.button("停止后续任务").clicked() {
+            self.paused.clear();
+            self.queue.clear()
+        }
+        for j in &self.queue {
+            ui.text(format!("{}  ·  等待", j.label));
+        }
+        for (text, success) in &self.log {
+            ui.text(text)
+                .text_color(Color::hex(if *success { 0x19754c } else { 0xc74332 }));
+        }
+    }
+    pub fn batch(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+        if ui
+            .button(format!("重画所选 · {}", self.chosen.len()))
+            .primary()
+            .clicked()
+        {
+            self.submit(ed, "chosen")
+        }
+        for (i, p) in ed.source.book.pages.iter().enumerate() {
+            let frames = if p.whole {
+                p.full.as_slice()
+            } else {
+                p.panels.as_slice()
+            };
+            if ui
+                .button(format!("{:02}  {}", i + 1, p.title))
+                .w_fill()
+                .clicked()
+            {
+                let all = frames
+                    .iter()
+                    .all(|f| self.chosen.contains(&(p.id.clone(), f.id.clone())));
+                for f in frames {
+                    let k = (p.id.clone(), f.id.clone());
+                    if all {
+                        self.chosen.remove(&k);
+                    } else {
+                        self.chosen.insert(k);
+                    }
+                }
+            }
+            for group in frames.chunks(6) {
+                ui.row().gap(3).children(|ui| {
+                    for f in group {
+                        let k = (p.id.clone(), f.id.clone());
+                        let on = self.chosen.contains(&k);
+                        let b = ui
+                            .button(frames.iter().position(|v| v.id == f.id).unwrap() + 1)
+                            .w(34)
+                            .small();
+                        if (if on { b.primary() } else { b }).clicked() {
+                            if on {
+                                self.chosen.remove(&k);
+                            } else {
+                                self.chosen.insert(k);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+}

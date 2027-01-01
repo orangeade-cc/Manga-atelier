@@ -94,6 +94,14 @@ impl Tools {
                 ed.move_page(i, i + 1)
             }
         });
+        if ui
+            .button("留版并删除当前页")
+            .disabled(ed.source.book.pages.len() < 2)
+            .small()
+            .clicked()
+        {
+            ed.remove_page()
+        }
         let mut title = ed.page().title.clone();
         *input = ui
             .key(("title", ed.view.index), |ui| {
@@ -320,7 +328,7 @@ impl Tools {
         self.notice = "正在导出…".into();
         std::thread::spawn(move || {
             let run = || -> Result<(), String> {
-                let src = Source::from_book(book)?;
+                let src = Source::from_book(book)?.with_assets(&root);
                 for (k, i) in indices.iter().enumerate() {
                     paint::export(&src, k, *i, &root, &out)?;
                     let _ = tx.send(format!("已导出 {} / {} 页", k + 1, indices.len()));
@@ -332,7 +340,7 @@ impl Tools {
             let _ = tx.send(result);
         });
     }
-    fn output(&mut self, ed: &mut Editor, ui: &mut Ui<'_>) {
+    fn output(&mut self, ed: &mut Editor, ui: &mut Ui<'_>, studio: &mut Studio) {
         ui.text("原稿  /  打码稿").muted();
         ui.text(paint::filename(ed.view.index, ed.page()));
         for (all, label) in [(false, "导出当前页…"), (true, "导出全书…")] {
@@ -390,11 +398,48 @@ impl Tools {
                 self.pending = None
             }
         }
+        if ui
+            .button(if studio.prefs.notes {
+                "✓ 归档保留生成记录"
+            } else {
+                "归档保留生成记录"
+            })
+            .small()
+            .clicked()
+        {
+            studio.prefs.notes = !studio.prefs.notes;
+            studio.save_settings()
+        }
+        if ui
+            .button("精简归档…")
+            .disabled(self.busy())
+            .w_fill()
+            .clicked()
+        {
+            ui.show_file_dialog("archive", cpui::FileDialog::open_folder())
+        }
+        if let Some(dir) = ui.file_dialog_result("archive").and_then(|v| v.first())
+            && ed.save()
+        {
+            let out = dir.join(format!("Archive-r{}", ed.revision));
+            self.notice = match manga_core::archive(&ed.root, &out, ed.revision, studio.prefs.notes)
+            {
+                Ok(_) => format!("已归档到 {}", out.display()),
+                Err(e) => e.to_string(),
+            }
+        }
         if ui.button("保存手动版本").w_fill().clicked() && ed.checkpoint() {
             self.notice = format!("已保留 r{}", ed.revision)
         }
     }
-    pub fn tabs(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64) -> bool {
+    pub fn tabs(
+        &mut self,
+        ui: &mut Ui<'_>,
+        ed: &mut Editor,
+        input: &mut bool,
+        epoch: u64,
+        studio: &mut Studio,
+    ) -> bool {
         ui.row().w_fill().gap(4).children(|ui| {
             for (m, title) in [
                 (Mode::Frames, "分镜"),
@@ -421,8 +466,8 @@ impl Tools {
         *input = false;
         match self.mode {
             Mode::Edit => return false,
-            Mode::Frames => frames(ui, ed, input, epoch, self),
-            Mode::Export => self.output(ed, ui),
+            Mode::Frames => frames(ui, ed, input, epoch, self, studio),
+            Mode::Export => self.output(ed, ui, studio),
             Mode::Draw | Mode::Mask => {
                 ui.row().gap(6).w_fill().children(|ui| {
                     for (label, on) in [("画笔", false), ("橡皮", true)] {
@@ -468,10 +513,26 @@ impl Tools {
         true
     }
 }
-fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools: &mut Tools) {
+fn frames(
+    ui: &mut Ui<'_>,
+    ed: &mut Editor,
+    input: &mut bool,
+    epoch: u64,
+    tools: &mut Tools,
+    studio: &mut Studio,
+) {
     let i = ed.view.index;
     if ed.page().whole {
-        ui.text("整页画稿");
+        if ui.button("整页画稿 · 切换逐格").clicked() {
+            ed.change(|p| p.whole = false);
+            ed.view.active = 0
+        }
+        let mut guide = ed.page().guide.unwrap_or_default();
+        ui.text(format!("构图引导 {:.2}", guide));
+        ui.slider(&mut guide, 0.0..=1.0).w_fill();
+        if guide != ed.page().guide.unwrap_or_default() {
+            ed.change(|p| p.guide = (guide > 0.).then_some(guide))
+        }
     } else {
         for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
             ui.row().gap(4).children(|ui| {
@@ -484,8 +545,27 @@ fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools:
             });
         }
     }
+    studio.actions(ed, ui);
     if !ed.page().whole {
         ui.row().gap(4).w_fill().children(|ui| {
+            if ui.button("整页").small().clicked() {
+                ed.change(|p| {
+                    if p.full.is_none() {
+                        let id = (1..)
+                            .map(|i| format!("whole-{i}"))
+                            .find(|id| {
+                                !p.panels.iter().any(|f| f.id == *id)
+                                    && !p.bubbles.iter().any(|b| b.id == *id)
+                            })
+                            .unwrap();
+                        p.full = Some(atelier_native_lab::editor::blank_panel(
+                            id,
+                            [0., 0., 1., 1.],
+                        ))
+                    }
+                    p.whole = true
+                })
+            }
             if ui.button("加格").small().clicked() {
                 ed.add_frame(false)
             }
@@ -514,8 +594,10 @@ fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools:
             ui.textarea(&mut scene).h(54).response()
         })
         .focused();
+    studio.hints[0].show(ui, &mut scene, studio.prefs.translate);
     if scene != ed.page().scene {
-        ed.change(|p| p.scene = scene)
+        ed.change(|p| p.scene = scene);
+        studio.changed(ed, true)
     }
     let Some(f) = ed.panel().cloned() else { return };
     for (n, label, mut text) in [
@@ -530,6 +612,9 @@ fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools:
                     .response()
             })
             .focused();
+        if n == 0 {
+            studio.hints[1].show(ui, &mut text, studio.prefs.translate)
+        }
         if text != if n == 0 { &f.prompt } else { &f.negative }.as_str() {
             ed.frame_edit(|t| {
                 if n == 0 {
@@ -537,7 +622,8 @@ fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools:
                 } else {
                     t.negative = text
                 }
-            })
+            });
+            studio.changed(ed, false)
         }
     }
     if ui.button("导入图片…").w_fill().clicked() {
@@ -627,43 +713,37 @@ fn frames(ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool, epoch: u64, tools:
                 ui.textarea(&mut text).h(66).response()
             })
             .focused();
+        if k == studio.role {
+            studio.hints[2].show(ui, &mut text, studio.prefs.translate)
+        }
         if text != a.role.prompt {
-            ed.frame_edit(|t| t.anchors[k].role.prompt = text)
+            ed.frame_edit(|t| t.anchors[k].role.prompt = text);
+            studio.changed(ed, false)
         }
     }
-    for (title, missing) in [
-        ("交给完整版重抽当前稿", false),
-        ("交给完整版整话补缺", true),
-    ] {
-        if ui.button(title).w_fill().clicked() {
-            match ed.enqueue(missing) {
-                Ok(0) => tools.notice = "没有新的待处理画格".into(),
-                Ok(n) => tools.notice = format!("已排队 {n} 张 · 在完整版打开此工程后处理"),
-                Err(e) => ed.error = e,
-            }
+    let mut scene_negative = ed.page().scene_negative.clone();
+    ui.text("本页负面词").muted();
+    *input |= ui
+        .key((i, "negative", epoch), |ui| {
+            ui.textarea(&mut scene_negative).h(52).response()
+        })
+        .focused();
+    if scene_negative != ed.page().scene_negative {
+        ed.change(|p| p.scene_negative = scene_negative);
+        studio.changed(ed, true)
+    }
+    if let Some(g) = &f.generation {
+        ui.text(format!("{} · Seed {} · {} 步", g.model, g.seed, g.steps))
+            .muted();
+        if ui.button("恢复这张图的提示词").clicked() {
+            ed.frame_edit(|t| {
+                t.prompt = g.local_prompt.clone();
+                t.negative = g.local_negative.clone()
+            });
+            studio.changed(ed, false)
         }
     }
-
-    let exe = std::env::current_exe().ok().and_then(|path| {
-        let folder = path.parent()?;
-        [
-            folder.join("manga-atelier.exe"),
-            folder.join("../Manga-Atelier-Preview-11/manga-atelier.exe"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-    });
-    if let Some(exe) = exe
-        && ui
-            .button("保存并切到完整版")
-            .w_fill()
-            .disabled(tools.busy())
-            .clicked()
-        && ed.save()
-    {
-        match ed.launch_desktop(&exe) {
-            Ok(()) => ui.quit(),
-            Err(e) => ed.error = e,
-        }
+    if ui.button("角色与精准参考").w_fill().clicked() {
+        studio.section = Section::Roles
     }
 }

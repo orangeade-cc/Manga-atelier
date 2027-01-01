@@ -6,6 +6,11 @@ version="0.1.0"
 edition="2024"
 license="AGPL-3.0-only"
 [dependencies]
+manga-nai={path="../../crates/manga-nai"}
+serde_json="1"
+serde={version="1",features=["derive"]}
+getrandom="0.4"
+base64="0.22"
 manga-core={path="../../crates/manga-core"}
 atelier-native-lab={path=".."}
 cpui = {version="=0.5.0"}

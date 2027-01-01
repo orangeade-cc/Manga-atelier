@@ -93,10 +93,19 @@ fn run() -> Result<Value> {
                     .open(dir.join(".desktop.lock"))?;
                 match file.try_lock() {
                     Ok(()) => {
-                        let exe = std::env::current_exe()?.with_file_name(format!(
-                            "manga-atelier{}",
+                        let binary = std::env::current_exe()?;
+                        let native = binary.with_file_name(format!(
+                            "atelier-editor{}",
                             std::env::consts::EXE_SUFFIX
                         ));
+                        let exe = if native.is_file() {
+                            native
+                        } else {
+                            binary.with_file_name(format!(
+                                "manga-atelier{}",
+                                std::env::consts::EXE_SUFFIX
+                            ))
+                        };
                         let mut cmd = std::process::Command::new(exe);
                         cmd.arg(dir.canonicalize()?)
                             .stdin(std::process::Stdio::null())

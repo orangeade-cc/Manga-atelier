@@ -106,3 +106,7 @@ artist.params 可选 cfg_rescale（0–1）、quality、variety 和 resolution�
 打开 CPUI 编辑器后运行 `manga context`。返回最近获取焦点的窗口、工程路径、磁盘修订号 revision、会话内变动计数 generation、工程是否有未保存内容 dirty、当前页码和页数、选中对象 selected_id、缩放、总览状态及完整当前页。默认省略候选历史，按需加 `--candidates`。详见 examples/context.ps1。
 
 接单时记录 session、page.id 和 selected_id。后续查询用 `manga context --session <id>`，并核对页和对象是否改变。关闭窗口后该会话失效。读取不写工程，不触发撤销或保存。此接口只读，磁盘上的 inspect/apply 不包含未保存的草稿。有未保存修改时先协调保存再改磁盘工程。仅原生编辑版提供此会话。
+
+### 原生桌面版 03
+
+同目录存在 atelier-editor.exe 时，manga generate 优先拉起它，否则沿用 manga-atelier.exe。--queue-only 仍只排队。原生编辑器空闲且无未保存改动时轮询新的磁盘修订，按稳定页面和对象 ID 重新定位。有草稿时保留草稿并报告冲突。生成请求须匹配当前修订，自动处理免费任务的选项默认关闭。详见 native-lab/CPUI-03.md。

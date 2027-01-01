@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/manga-core", "crates/manga-cli", "desktop"]
+members = ["crates/manga-core", "crates/manga-cli", "desktop","crates/manga-nai"]
 default-members = ["crates/manga-core", "crates/manga-cli"]
 resolver = "2"
 

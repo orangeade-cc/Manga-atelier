@@ -1,6 +1,7 @@
 //! 桌面端与命令行共用的离线工程接口。
 mod archive;
 pub mod live;
+pub mod photo;
 pub use archive::{ArchiveReport, archive};
 mod assets;
 mod storage;
