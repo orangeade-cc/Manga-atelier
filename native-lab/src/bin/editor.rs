@@ -48,7 +48,7 @@ struct Window {
     fonts: fonts::Fonts,
     studio: Studio,
     shapes: Vec<(manga_core::Shape, cpui::Bitmap)>,
-    copied: Option<(Option<manga_core::Bubble>, Option<manga_core::Panel>)>,
+    copied: Option<(Vec<manga_core::Bubble>, Option<manga_core::Panel>)>,
     focused: bool,
     input: bool,
     discard: bool,
@@ -62,6 +62,17 @@ struct Window {
     overview: overview::Overview,
     dock: dock::Dock,
     picking: bool,
+}
+fn draw_outline(f: &mut Frame<'_>, points: &[(f32, f32); 9], blue: Color) {
+    for k in 0..4 {
+        let (x, y) = points[k];
+        let (u, v) = points[(k + 1) % 4];
+        let steps = (u - x).hypot(v - y).ceil().clamp(1., 4096.) as usize;
+        for i in 0..steps {
+            let t = i as f32 / steps as f32;
+            f.rect(Rect::new(x + (u - x) * t, y + (v - y) * t, 1.3, 1.3), blue)
+        }
+    }
 }
 fn rect(b: Box2) -> Rect {
     Rect::new(b.0, b.1, b.2, b.3)
@@ -217,6 +228,62 @@ impl Window {
                     }
                 });
             }
+            if ed.group.len() >= 3 {
+                ui.row().w_fill().gap(4).children(|ui| {
+                    for (axis, name) in ["水平分布", "垂直分布"].iter().enumerate() {
+                        if ui.button(name).small().w_fill().clicked() {
+                            ed.distribute(axis)
+                        }
+                    }
+                });
+            }
+            ui.row().w_fill().gap(4).children(|ui| {
+                if ui
+                    .button("创建副本")
+                    .icon(Icon::Files)
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    ed.duplicate();
+                    self.field_epoch += 1;
+                }
+                if ui
+                    .button("删除所选")
+                    .icon(Icon::Trash)
+                    .small()
+                    .w_fill()
+                    .clicked()
+                {
+                    ed.remove_bubble();
+                }
+            });
+            let objects = ed.selected_objects();
+            if objects.iter().any(|b| b.sticker.is_none()) {
+                ui.text("文字样式").font_semibold();
+                ui.row().w_fill().gap(4).children(|ui| {
+                    for (label, delta) in [("A−", -1), ("A+", 1), ("竖排", 0), ("横排", 0)] {
+                        if ui.button(label).small().w_fill().clicked() {
+                            ed.change(|p| {
+                                for b in &mut p.bubbles {
+                                    if b.sticker.is_some() || !objects.iter().any(|v| v.id == b.id)
+                                    {
+                                        continue;
+                                    }
+                                    let style = b.style.get_or_insert_with(default_style);
+                                    if delta == 0 {
+                                        style.horizontal = label == "横排";
+                                    } else {
+                                        style.size =
+                                            style.size.saturating_add_signed(delta).clamp(6, 512);
+                                    }
+                                }
+                            })
+                        }
+                    }
+                });
+            }
+            return;
         }
         if let Some(idx) = ed.selected {
             let b = ed.page().bubbles[idx].clone();
@@ -248,7 +315,16 @@ impl Window {
                 }
                 return;
             }
-            ui.row().w_fill().items_center().children(|ui| {
+            let mut step = None;
+            let single = ed
+                .page()
+                .bubbles
+                .iter()
+                .filter(|v| v.sticker.is_none() && !v.hidden && !v.locked)
+                .take(2)
+                .count()
+                < 2;
+            ui.row().w_fill().items_center().gap(3).children(|ui| {
                 ui.text(if s.shape == manga_core::Shape::Text {
                     "文字"
                 } else {
@@ -256,13 +332,22 @@ impl Window {
                 })
                 .font_semibold()
                 .w_fill();
-                if self.inline.is_some() {
-                    ui.text("画布编辑中").muted();
-                } else if mini(ui, "创建副本", Icon::Files, false) {
+                if mini(ui, "上一句 · Ctrl + ↑", Icon::ChevronUp, single) {
+                    step = Some(false)
+                }
+                if mini(ui, "下一句 · Ctrl + ↓", Icon::ChevronDown, single) {
+                    step = Some(true)
+                }
+                if mini(ui, "创建副本", Icon::Files, false) {
                     ed.duplicate();
                     self.field_epoch += 1;
                 }
             });
+            if let Some(forward) = step {
+                self.step_dialogue(forward);
+                ui.request_repaint();
+                return;
+            }
             if self.inline.is_some() {
                 self.draft.input(ui, ed, self.field_epoch);
                 self.input = true;
@@ -661,16 +746,13 @@ impl App for Window {
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
                 self.copy_picture(ui);
             } else if ui.key_pressed(Key::Copy) || ui.key_pressed(Key::Cut) {
-                let b = self
-                    .ed
-                    .selected
-                    .map(|idx| self.ed.page().bubbles[idx].clone());
+                let b = self.ed.selected_objects();
                 let f = if self.tools.mode == Mode::Frames && !self.ed.page().whole {
                     self.ed.panel().cloned()
                 } else {
                     None
                 };
-                if b.is_some() || f.is_some() {
+                if !b.is_empty() || f.is_some() {
                     self.copied = Some((b, f));
                     if ui.key_pressed(Key::Cut) {
                         if self.ed.selected.is_some() {
@@ -699,14 +781,9 @@ impl App for Window {
             } else if ui.shortcut_pressed(Shortcut::command('v'))
                 && let Some((bubble, panel)) = self.copied.clone()
             {
-                if let Some(mut b) = bubble {
-                    self.tools.mode = Mode::Edit;
-                    self.ed.mask_mode = false;
-                    self.ed.add();
-                    self.ed.edit(false, |new| {
-                        b.id = new.id.clone();
-                        *new = b
-                    });
+                if !bubble.is_empty() {
+                    self.tools.switch(&mut self.ed, Mode::Edit);
+                    self.ed.paste_objects(bubble, false);
                     self.field_epoch += 1;
                 } else if let Some(mut f) = panel
                     && !self.ed.page().whole
@@ -756,18 +833,12 @@ impl App for Window {
                         let d = if ui.input().shift { 10. } else { 1. };
                         let p = self.ed.page();
                         let (dx, dy) = (d / p.width as f64, d / p.height as f64);
-                        self.ed.edit(false, |b| {
-                            let (x, y) = match k {
-                                Key::Left => (-dx, 0.),
-                                Key::Right => (dx, 0.),
-                                Key::Up => (0., -dy),
-                                _ => (0., dy),
-                            };
-                            b.center = [
-                                (b.center[0] + x).clamp(0., 1.),
-                                (b.center[1] + y).clamp(0., 1.),
-                            ]
-                        })
+                        self.ed.nudge(match k {
+                            Key::Left => [-dx, 0.],
+                            Key::Right => [dx, 0.],
+                            Key::Up => [0., -dy],
+                            _ => [0., dy],
+                        });
                     } else if matches!(k, Key::Left | Key::Right)
                         && self.tools.mode == Mode::Frames
                         && !self.ed.view.overview
@@ -1252,25 +1323,17 @@ impl App for Window {
                     );
                 }
             }
-            if let Some((paper, clip)) = self.ed.view.paper()
+            if let Some((_, clip)) = self.ed.view.paper()
                 && self.ed.group.len() > 1
             {
                 f.within(rect(clip), |f| {
-                    for b in self
-                        .ed
-                        .page()
-                        .bubbles
-                        .iter()
-                        .filter(|v| self.ed.group.contains(&v.id))
-                    {
-                        let x = paper.0 + paper.2 * b.center[0] as f32;
-                        let y = paper.1 + paper.3 * b.center[1] as f32;
-                        f.rounded(
-                            Rect::new(x - 6., y - 6., 12., 12.),
-                            6.,
-                            Color::hex(0xffffff),
-                        );
-                        f.rounded(Rect::new(x - 4., y - 4., 8., 8.), 4., Color::hex(0x086ee0));
+                    for (k, b) in self.ed.page().bubbles.iter().enumerate() {
+                        if Some(k) != self.ed.selected
+                            && self.ed.group.contains(&b.id)
+                            && let Some(points) = self.ed.object_points(k)
+                        {
+                            draw_outline(f, &points, Color::hex(0x1686fa));
+                        }
                     }
                 });
             }
@@ -1284,15 +1347,7 @@ impl App for Window {
                 f.within(rect(clip), |f| {
                     let blue = Color::hex(0x1468dc);
                     if let Some(points) = self.ed.transform_points() {
-                        for k in 0..4 {
-                            let (x, y) = points[k];
-                            let (u, v) = points[(k + 1) % 4];
-                            let steps = (u - x).hypot(v - y).ceil().clamp(1., 4096.) as usize;
-                            for i in 0..steps {
-                                let t = i as f32 / steps as f32;
-                                f.rect(Rect::new(x + (u - x) * t, y + (v - y) * t, 1.3, 1.3), blue)
-                            }
-                        }
+                        draw_outline(f, &points, blue);
                         let sticker = self
                             .ed
                             .selected
@@ -1324,7 +1379,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 06")
+    let options = Options::new("Manga Atelier  /  CPUI · 11")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1487,6 +1542,22 @@ mod tests {
         empty.edit(false, |b| b.center = [0.25, 0.22]);
         empty.select_object(0, true);
         assert_eq!(empty.group.len(), 2);
+        let old = empty.page().bubbles.clone();
+        empty.duplicate();
+        assert_eq!(empty.selected_objects().len(), 2);
+        assert_eq!(empty.page().bubbles.len(), 4);
+        empty.nudge([0.01, 0.02]);
+        let moved = empty.page().bubbles.clone();
+        assert_eq!(moved[..2], old);
+        empty.remove_bubble();
+        assert_eq!(empty.page().bubbles, old);
+        empty.undo(false);
+        assert_eq!(empty.page().bubbles, moved);
+        empty.undo(false);
+        empty.undo(false);
+        assert_eq!(empty.page().bubbles, old);
+        empty.select_object(1, false);
+        empty.select_object(0, true);
         empty.align_group(0, 0);
         assert_eq!(
             empty.page().bubbles[0].center[0],
@@ -1859,6 +1930,32 @@ mod tests {
                         desk.frame(&mut wide, &mut app);
                     }
                     snap(&mut wide, "layers.png");
+                    app.tools.switch(&mut app.ed, Mode::Edit);
+                    app.ed.select_object(0, false);
+                    app.ed.select_object(1, true);
+                    app.ed.select_object(2, true);
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    desk.frame(&mut wide, &mut app);
+                    snap(&mut wide, "selection.png");
+                    app.ed.select_object(0, false);
+                    app.begin_type(None);
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    desk.input.command = true;
+                    desk.input.push_key(Key::Down);
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.command = false;
+                    assert_eq!(app.ed.selected, Some(1));
+                    assert!(app.inline.is_some());
+                    app.finish_type(false);
+                    app.tools.switch(&mut app.ed, Mode::Frames);
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
                     for (from, to) in [
                         ((202., 350.), (222., 350.)),
                         ((1042., 450.), (990., 450.)),

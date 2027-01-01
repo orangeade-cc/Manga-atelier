@@ -32,16 +32,18 @@ impl Window {
                 && let Some(b) = self.ed.page().bubbles.get(k).cloned()
             {
                 if ui.menu_item("复制对象").icon(Icon::Files).clicked() {
-                    self.copied = Some((Some(b.clone()), None));
+                    self.copied = Some((self.ed.selected_objects(), None));
                 }
                 if ui.menu_item("创建副本").icon(Icon::Plus).clicked() {
                     self.ed.duplicate();
                     self.field_epoch += 1
                 }
                 layer_menu(ui, &mut self.ed, &b.id);
+                if ui.menu_item("隐藏").icon(Icon::EyeOff).clicked() {
+                    self.ed.layer_flag(k, false)
+                }
                 if ui.menu_item("锁定").clicked() {
-                    self.ed.change(|p| p.bubbles[k].locked = true);
-                    self.ed.selected = None
+                    self.ed.layer_flag(k, true)
                 }
                 if ui.menu_item("删除对象").icon(Icon::Trash).clicked() {
                     self.ed.remove_bubble()
@@ -87,7 +89,7 @@ impl Window {
                 }
                 if !self.ed.page().whole {
                     if ui.menu_item("复制画格").icon(Icon::Files).clicked() {
-                        self.copied = Some((None, self.ed.panel().cloned()))
+                        self.copied = Some((vec![], self.ed.panel().cloned()))
                     }
                     if ui.menu_item("创建画格副本").icon(Icon::Plus).clicked() {
                         self.ed.add_frame(true)

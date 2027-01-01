@@ -270,6 +270,10 @@ impl Editor {
                 Step::Grid(_) => false,
                 Step::Pop(mask) | Step::Push(mask, _) => !*mask,
             };
+            let selected_id = self
+                .selected
+                .and_then(|k| slot.bubbles.get(k))
+                .map(|b| b.id.clone());
             let review = slot.review.take();
             to.push(prev.swap(slot));
             if review.is_some() {
@@ -282,7 +286,11 @@ impl Editor {
                 self.rebuild = Some(i)
             }
             self.view.active = self.view.active.min(slot.panels.len().saturating_sub(1));
-            self.selected = self.selected.filter(|k| *k < slot.bubbles.len());
+            self.selected = selected_id.and_then(|id| {
+                slot.bubbles
+                    .iter()
+                    .position(|b| b.id == id && !b.locked && !b.hidden)
+            });
             self.touch()
         }
     }
@@ -376,8 +384,11 @@ impl Editor {
         self.drag.is_some()
     }
     pub fn handles(&self) -> Option<(Box2, Option<(f32, f32)>)> {
+        self.object_bounds(self.selected?)
+    }
+    fn object_bounds(&self, index: usize) -> Option<(Box2, Option<(f32, f32)>)> {
         let (paper, _) = self.view.paper()?;
-        let b = self.page().bubbles.get(self.selected?)?;
+        let b = self.page().bubbles.get(index)?;
         let l = Layout::new(b);
         let k = paper.2 / self.page().width as f32;
         let r = Box2(
@@ -474,8 +485,11 @@ impl Editor {
         });
     }
     pub fn transform_points(&self) -> Option<[(f32, f32); 9]> {
-        let b = self.page().bubbles.get(self.selected?)?;
-        let (rect, _) = self.handles()?;
+        self.object_points(self.selected?)
+    }
+    pub fn object_points(&self, index: usize) -> Option<[(f32, f32); 9]> {
+        let b = self.page().bubbles.get(index)?;
+        let (rect, _) = self.object_bounds(index)?;
         let (cx, cy) = (rect.0 + rect.2 / 2., rect.1 + rect.3 / 2.);
         let (rx, ry) = (rect.2 / 2. + 2., rect.3 / 2. + 2.);
         let angle = b
@@ -897,12 +911,103 @@ impl Editor {
         });
         Ok(())
     }
-    pub fn remove_bubble(&mut self) {
-        if let Some(index) = self.selected.take() {
-            self.change(|p| {
-                let b = p.bubbles.remove(index);
-                p.stack.retain(|id| id != &b.id);
+    fn selection_ids(&self) -> std::collections::BTreeSet<String> {
+        let Some(active) = self.selected.and_then(|i| self.page().bubbles.get(i)) else {
+            return Default::default();
+        };
+        let multi = self.group.contains(&active.id);
+        self.page()
+            .bubbles
+            .iter()
+            .filter(|b| {
+                !b.hidden
+                    && !b.locked
+                    && (active.id == b.id || (multi && self.group.contains(&b.id)))
             })
+            .map(|b| b.id.clone())
+            .collect()
+    }
+    pub fn selected_objects(&self) -> Vec<Bubble> {
+        let ids = self.selection_ids();
+        let p = self.page();
+        crate::letters::stack(p)
+            .into_iter()
+            .filter(|id| ids.contains(*id))
+            .filter_map(|id| p.bubbles.iter().find(|b| b.id == id).cloned())
+            .collect()
+    }
+    pub fn remove_bubble(&mut self) {
+        let ids = self.selection_ids();
+        if ids.is_empty() {
+            return;
+        }
+        self.change(|p| {
+            p.bubbles.retain(|b| !ids.contains(&b.id));
+            p.stack.retain(|id| !ids.contains(id));
+        });
+        self.selected = None;
+        self.group.clear();
+    }
+    pub fn nudge(&mut self, mut delta: [f64; 2]) {
+        let ids = self.selection_ids();
+        self.change(|p| {
+            for b in p.bubbles.iter().filter(|b| ids.contains(&b.id)) {
+                for (d, c) in delta.iter_mut().zip(b.center) {
+                    *d = d.clamp(-c, 1. - c);
+                }
+            }
+            for b in p.bubbles.iter_mut().filter(|b| ids.contains(&b.id)) {
+                for (axis, d) in delta.into_iter().enumerate() {
+                    b.center[axis] += d;
+                    if ids.len() > 1 {
+                        b.tail[axis] = (b.tail[axis] + d).clamp(0., 1.);
+                    }
+                }
+            }
+        })
+    }
+    pub fn distribute(&mut self, axis: usize) {
+        let ids = self.selection_ids();
+        if ids.len() < 3 || axis > 1 {
+            return;
+        }
+        self.change(|p| {
+            let mut items: Vec<_> = p
+                .bubbles
+                .iter_mut()
+                .filter(|b| ids.contains(&b.id))
+                .collect();
+            items.sort_by(|a, b| a.center[axis].total_cmp(&b.center[axis]));
+            let end = items.len() - 1;
+            let start = items[0].center[axis];
+            let step = (items[end].center[axis] - start) / end as f64;
+            for (i, b) in items.iter_mut().enumerate().take(end).skip(1) {
+                let target = start + i as f64 * step;
+                b.tail[axis] = (b.tail[axis] + target - b.center[axis]).clamp(0., 1.);
+                b.center[axis] = target;
+            }
+        })
+    }
+    pub fn layer_flag(&mut self, index: usize, lock: bool) {
+        let Some(b) = self.page().bubbles.get(index) else {
+            return;
+        };
+        let id = b.id.clone();
+        self.change(|p| {
+            let b = &mut p.bubbles[index];
+            if lock {
+                b.locked = !b.locked
+            } else {
+                b.hidden = !b.hidden
+            }
+        });
+        self.group.remove(&id);
+        if self.selected == Some(index) {
+            self.selected = self
+                .page()
+                .bubbles
+                .iter()
+                .position(|b| self.group.contains(&b.id));
         }
     }
     pub fn stroke(&mut self, s: Stroke) {
@@ -1064,24 +1169,52 @@ impl Editor {
             .map_err(|e| e.to_string())
     }
     pub fn duplicate(&mut self) {
-        let Some(index) = self.selected else { return };
-        self.change(|p| {
-            let mut b = p.bubbles[index].clone();
-            b.id = (1..)
-                .map(|i| format!("copy-{i}"))
-                .find(|id| {
-                    !p.panels.iter().chain(p.full.iter()).any(|f| f.id == *id)
-                        && !p.bubbles.iter().any(|b| b.id == *id)
-                })
-                .unwrap();
-            for pt in [&mut b.center, &mut b.tail] {
-                for v in pt {
-                    *v = (*v + 0.03).min(1.)
+        self.paste_objects(self.selected_objects(), true);
+    }
+    pub fn paste_objects(&mut self, mut objects: Vec<Bubble>, offset: bool) {
+        if objects.is_empty() {
+            return;
+        }
+        if offset {
+            let mut delta = [0.03_f64; 2];
+            for (axis, d) in delta.iter_mut().enumerate() {
+                let lo = objects.iter().map(|b| b.center[axis]).fold(1., f64::min);
+                let hi = objects.iter().map(|b| b.center[axis]).fold(0., f64::max);
+                if hi + *d > 1. {
+                    *d = -lo.min(*d);
                 }
             }
-            p.bubbles.push(b);
+            for b in &mut objects {
+                for pt in [&mut b.center, &mut b.tail] {
+                    for (v, d) in pt.iter_mut().zip(delta) {
+                        *v = (*v + d).clamp(0., 1.);
+                    }
+                }
+            }
+        }
+        let first = self.page().bubbles.len();
+        self.change(|p| {
+            let mut n = 1;
+            for mut b in objects {
+                loop {
+                    let id = format!("copy-{n}");
+                    n += 1;
+                    if !p.panels.iter().chain(p.full.iter()).any(|f| f.id == id)
+                        && !p.bubbles.iter().any(|b| b.id == id)
+                    {
+                        b.id = id;
+                        break;
+                    }
+                }
+                p.bubbles.push(b);
+            }
         });
-        self.selected = Some(self.page().bubbles.len() - 1)
+        self.group.clear();
+        let all = &self.source.book.pages[self.view.index].bubbles;
+        if all.len() > first + 1 {
+            self.group.extend(all[first..].iter().map(|b| b.id.clone()));
+        }
+        self.selected = Some(all.len() - 1);
     }
     fn sequence(&mut self, op: Operation, focus: usize) {
         if !self.save() {

@@ -61,7 +61,8 @@ fn position(
 }
 impl Window {
     pub(super) fn floating(&mut self, ui: &mut Ui<'_>) {
-        if self.tools.mode != Mode::Edit
+        if self.ed.group.len() > 1
+            || self.tools.mode != Mode::Edit
             || self.ed.view.overview
             || self.ed.held()
             || self.studio.section != Section::Main

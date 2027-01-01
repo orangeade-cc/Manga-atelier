@@ -6,6 +6,7 @@ pub(super) struct Dock {
     pub images: std::collections::HashMap<String, cpui::Bitmap>,
     split: Option<bool>,
     drag: Option<(f32, f32)>,
+    resize: Option<(f32, f32)>,
 }
 struct Layer(String, String);
 
@@ -58,6 +59,7 @@ impl Window {
         }
         if !self.dock.open || self.ed.view.overview {
             self.dock.drag = None;
+            self.dock.resize = None;
             return;
         }
         let ed = &mut self.ed;
@@ -66,13 +68,27 @@ impl Window {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let width = 270.;
-        let height = (56. + ids.len() as f32 * 35.).clamp(95., (h - 118.).clamp(95., 440.));
+        let natural = (312., (88. + ids.len() as f32 * 35.).clamp(136., 490.));
+        let (mut width, mut height) = self.studio.prefs.layer_size.unwrap_or(natural);
+        width = width.clamp(300., w.max(300.));
+        height = height.clamp(136., (h - 52.).max(136.));
         let (mut x, mut y) = self
             .studio
             .prefs
             .layer_pos
             .unwrap_or((w - side - width - 12., 108.));
+        if let Some((dx, dy)) = self.dock.resize {
+            if let Some((cx, cy)) = ui.pointer() {
+                width = (cx - x + dx).clamp(300., (w - x).max(300.));
+                height = (cy - y + dy).clamp(136., (h - y).max(136.));
+                self.studio.prefs.layer_size = Some((width, height));
+            }
+            if !ui.input().down {
+                self.dock.resize = None;
+                self.studio.save_settings();
+            }
+            ui.request_repaint();
+        }
         if let Some((dx, dy)) = self.dock.drag
             && let Some((px, py)) = ui.pointer()
         {
@@ -110,7 +126,12 @@ impl Window {
                         if title.hovered() {
                             ui.set_cursor(cpui::CursorIcon::Move)
                         }
-                        if title.pressed()
+                        if title.double_clicked() {
+                            self.studio.prefs.layer_size = None;
+                            self.studio.prefs.layer_pos = None;
+                            self.dock.drag = None;
+                            self.studio.save_settings();
+                        } else if title.pressed()
                             && ui.input().pressed
                             && let Some((px, py)) = ui.pointer()
                         {
@@ -147,11 +168,24 @@ impl Window {
                                         } else {
                                             Icon::Callout
                                         },
-                                        b.text
-                                            .chars()
-                                            .take(8)
-                                            .collect::<String>()
-                                            .replace(['\r', '\n'], " "),
+                                        {
+                                            let text = b
+                                                .text
+                                                .split_whitespace()
+                                                .collect::<Vec<_>>()
+                                                .join(" ");
+                                            let n = ((width - 216.) / 14.).floor().max(4.) as usize;
+                                            if text.is_empty() {
+                                                "空白".into()
+                                            } else if text.chars().count() > n {
+                                                format!(
+                                                    "{}…",
+                                                    text.chars().take(n - 1).collect::<String>()
+                                                )
+                                            } else {
+                                                text
+                                            }
+                                        },
                                     )
                                 };
                                 (icon, label, ed.selected == Some(i), b.hidden, b.locked)
@@ -192,6 +226,23 @@ impl Window {
                                 }
                                 self.dock.images.get(&key)
                             });
+                            let thumb = thumb.or_else(|| {
+                                let b = &page.bubbles[bubble?];
+                                if b.sticker.is_some() {
+                                    return None;
+                                }
+                                let shape = b
+                                    .style
+                                    .as_ref()
+                                    .map_or_else(|| default_style().shape, |v| v.shape.clone());
+                                self.shapes
+                                    .iter()
+                                    .find(|(v, _)| *v == shape)
+                                    .map(|(_, img)| img)
+                            });
+                            let full = bubble
+                                .map(|i| page.bubbles[i].text.clone())
+                                .unwrap_or_default();
                             let page_id = page.id.clone();
                             ui.key(id, |ui| {
                                 ui.row()
@@ -200,7 +251,11 @@ impl Window {
                                     .items_center()
                                     .gap(1)
                                     .rounded_md()
-                                    .bg(if active { selected } else { bg })
+                                    .bg(if active || ed.group.contains(id) {
+                                        selected
+                                    } else {
+                                        bg
+                                    })
                                     .children(|ui| {
                                         if let Some(i) = bubble {
                                             let mut chosen = ed.group.contains(id);
@@ -224,6 +279,8 @@ impl Window {
                                                 }
                                                 self.field_epoch += 1;
                                             }
+                                        } else {
+                                            ui.text("").w(28);
                                         }
                                         let button = ui.button(&label);
                                         let r = if let Some(img) = thumb {
@@ -235,6 +292,9 @@ impl Window {
                                         .ghost()
                                         .w_fill()
                                         .response();
+                                        if !full.is_empty() && full != label {
+                                            ui.tooltip(&r, &full);
+                                        }
                                         ui.drag_source(&r, || Layer(page_id.clone(), id.clone()));
                                         if r.clicked() && !hidden && !locked {
                                             self.studio.section = Section::Main;
@@ -263,8 +323,7 @@ impl Window {
                                                 if hidden { Icon::EyeOff } else { Icon::Eye },
                                                 false,
                                             ) {
-                                                ed.selected = None;
-                                                ed.change(|p| p.bubbles[i].hidden = !hidden)
+                                                ed.layer_flag(i, false)
                                             }
                                             if mini(
                                                 ui,
@@ -272,9 +331,10 @@ impl Window {
                                                 if locked { Icon::Lock } else { Icon::Unlock },
                                                 false,
                                             ) {
-                                                ed.selected = None;
-                                                ed.change(|p| p.bubbles[i].locked = !locked)
+                                                ed.layer_flag(i, true)
                                             }
+                                        } else {
+                                            ui.text("").w(55);
                                         }
                                         if mini(ui, "上移", Icon::ChevronUp, k + 1 >= ids.len()) {
                                             dest = Some((k, k + 1))
@@ -287,6 +347,39 @@ impl Window {
                                         }
                                     });
                             });
+                        }
+                    });
+                    ui.row().w_fill().items_center().gap(3).children(|ui| {
+                        ui.text(format!("P{:02}", ed.view.index + 1)).muted();
+                        ui.text("").w_fill();
+                        let frame = self.tools.mode == Mode::Frames
+                            && !ed.page().whole
+                            && ed.panel().is_some();
+                        let disabled = ed.selected.is_none() && !frame;
+                        if mini(ui, "创建副本", Icon::Files, disabled) {
+                            if frame {
+                                ed.add_frame(true)
+                            } else {
+                                ed.duplicate()
+                            }
+                            self.field_epoch += 1;
+                        }
+                        if mini(ui, "删除所选", Icon::Trash, disabled) {
+                            if frame {
+                                ed.delete_frame()
+                            } else {
+                                ed.remove_bubble()
+                            }
+                            self.field_epoch += 1;
+                        }
+                        let resize = ui.button("◢").small().ghost().response();
+                        ui.tooltip(&resize, "调整图层窗口大小");
+                        if resize.pressed()
+                            && ui.input().pressed
+                            && let Some((cx, cy)) = ui.pointer()
+                        {
+                            self.studio.prefs.layer_pos = Some((x, y));
+                            self.dock.resize = Some((x + width - cx, y + height - cy));
                         }
                     });
                 });

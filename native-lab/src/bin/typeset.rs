@@ -72,6 +72,30 @@ impl Guide {
     }
 }
 impl Window {
+    pub(super) fn step_dialogue(&mut self, forward: bool) {
+        let Some(index) = self.ed.selected else {
+            return;
+        };
+        let bubbles = &self.ed.page().bubbles;
+        let Some(next) = (1..bubbles.len())
+            .map(|offset| {
+                if forward {
+                    (index + offset) % bubbles.len()
+                } else {
+                    (index + bubbles.len() - offset) % bubbles.len()
+                }
+            })
+            .find(|&k| {
+                let b = &bubbles[k];
+                !b.hidden && !b.locked && b.sticker.is_none()
+            })
+        else {
+            return;
+        };
+        self.finish_type(true);
+        self.ed.select_object(next, false);
+        self.begin_type(None);
+    }
     pub(super) fn begin_type(&mut self, at: Option<(f32, f32)>) {
         let Some(b) = self
             .ed
@@ -119,6 +143,15 @@ impl Window {
     }
     pub(super) fn type_events(&mut self, ui: &mut Ui<'_>) {
         if self.inline.is_none() {
+            return;
+        }
+        if ui.input().command
+            && (ui.input().keys.contains(&Key::Down) || ui.input().keys.contains(&Key::Up))
+        {
+            let forward = ui.take_key(Key::Down);
+            ui.take_key(Key::Up);
+            self.step_dialogue(forward);
+            ui.request_repaint();
             return;
         }
         let cancel = ui.take_key(Key::Escape);

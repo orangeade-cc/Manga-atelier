@@ -29,6 +29,7 @@ pub struct Preferences {
     pub tile: Option<f32>,
     pub rail: Option<f32>,
     pub columns: Option<usize>,
+    pub layer_size: Option<(f32, f32)>,
     pub layer_pos: Option<(f32, f32)>,
     pub sidebar: Option<f32>,
     pub snap: Option<bool>,
@@ -51,6 +52,7 @@ pub struct WorkspaceLayout {
     rail: Option<f32>,
     rows: Option<usize>,
     columns: Option<usize>,
+    layer_size: Option<(f32, f32)>,
     layer_pos: Option<(f32, f32)>,
 }
 impl Preferences {
@@ -62,6 +64,7 @@ impl Preferences {
             rail: self.rail,
             rows: self.rows,
             columns: self.columns,
+            layer_size: self.layer_size,
             layer_pos: self.layer_pos,
         }
     }
@@ -72,6 +75,7 @@ impl Preferences {
         self.rail = space.rail;
         self.rows = space.rows;
         self.columns = space.columns;
+        self.layer_size = space.layer_size;
         self.layer_pos = space.layer_pos;
     }
 }
@@ -767,6 +771,7 @@ impl Studio {
                 rail: self.prefs.rail,
                 columns: self.prefs.columns,
                 rows: self.prefs.rows,
+                layer_size: self.prefs.layer_size,
                 layer_pos: self.prefs.layer_pos,
                 spaces: self.prefs.spaces.clone(),
                 snap: self.prefs.snap,
