@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Dock {
     pub open: bool,
     pub images: std::collections::HashMap<String, cpui::Bitmap>,
+    followed: Option<(String, String, usize)>,
     split: Option<bool>,
     drag: Option<(f32, f32)>,
     resize: Option<(f32, f32)>,
@@ -60,6 +61,7 @@ impl Window {
         if !self.dock.open || self.ed.view.overview {
             self.dock.drag = None;
             self.dock.resize = None;
+            self.dock.followed = None;
             return;
         }
         let ed = &mut self.ed;
@@ -68,6 +70,8 @@ impl Window {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        let mut edit_text = false;
+        let mut follow = None;
         let natural = (312., (88. + ids.len() as f32 * 35.).clamp(136., 490.));
         let (mut width, mut height) = self.studio.prefs.layer_size.unwrap_or(natural);
         width = width.clamp(300., w.max(300.));
@@ -149,209 +153,277 @@ impl Window {
                             self.dock.open = false;
                         }
                     });
-                    ui.scroll().w_fill().h_fill().gap(3).children(|ui| {
-                        for (k, id) in ids.iter().enumerate().rev() {
-                            let page = ed.page();
-                            let bubble = page.bubbles.iter().position(|v| v.id == *id);
-                            let frame = page.panels.iter().position(|v| v.id == *id);
-                            let (icon, label, active, hidden, locked) = if let Some(i) = bubble {
-                                let b = &page.bubbles[i];
-                                let (icon, label) = if b.sticker.is_some() {
-                                    (Icon::Image, "贴图".to_owned())
-                                } else {
-                                    (
-                                        if b.style
-                                            .as_ref()
-                                            .is_some_and(|s| s.shape == manga_core::Shape::Text)
-                                        {
-                                            Icon::Type
+                    let (_, area) =
+                        ui.scroll()
+                            .w_fill()
+                            .h_fill()
+                            .gap(3)
+                            .children_with_response(|ui| {
+                                for (k, id) in ids.iter().enumerate().rev() {
+                                    let page = ed.page();
+                                    let bubble = page.bubbles.iter().position(|v| v.id == *id);
+                                    let frame = page.panels.iter().position(|v| v.id == *id);
+                                    let (icon, label, active, hidden, locked) = if let Some(i) =
+                                        bubble
+                                    {
+                                        let b = &page.bubbles[i];
+                                        let (icon, label) = if b.sticker.is_some() {
+                                            (Icon::Image, "贴图".to_owned())
                                         } else {
-                                            Icon::Callout
-                                        },
-                                        {
-                                            let text = b
-                                                .text
-                                                .split_whitespace()
-                                                .collect::<Vec<_>>()
-                                                .join(" ");
-                                            let n = ((width - 216.) / 14.).floor().max(4.) as usize;
-                                            if text.is_empty() {
-                                                "空白".into()
-                                            } else if text.chars().count() > n {
-                                                format!(
-                                                    "{}…",
-                                                    text.chars().take(n - 1).collect::<String>()
-                                                )
-                                            } else {
-                                                text
-                                            }
-                                        },
-                                    )
-                                };
-                                (icon, label, ed.selected == Some(i), b.hidden, b.locked)
-                            } else if let Some(i) = frame {
-                                (
-                                    Icon::Film,
-                                    format!("画格 {}", i + 1),
-                                    ed.selected.is_none() && ed.view.active == i,
-                                    false,
-                                    false,
-                                )
-                            } else {
-                                continue;
-                            };
-                            let asset = if let Some(i) = bubble {
-                                page.bubbles[i].sticker.as_ref().map(|n| (n, None))
-                            } else {
-                                frame.and_then(|i| {
-                                    page.panels[i]
-                                        .image
-                                        .as_ref()
-                                        .map(|n| (n, page.panels[i].crop))
-                                })
-                            };
-                            let thumb = asset.and_then(|(name, crop)| {
-                                let key = format!("{name}:{crop:?}");
-                                if self.dock.images.len() < 48
-                                    && !self.dock.images.contains_key(&key)
-                                    && let Some(img) =
-                                        atelier_native_lab::thumbnail(&ed.root, name, crop)
-                                    && let Some(bitmap) = cpui::Bitmap::from_rgba(
-                                        img.width(),
-                                        img.height(),
-                                        img.into_raw(),
-                                    )
-                                {
-                                    self.dock.images.insert(key.clone(), bitmap);
-                                }
-                                self.dock.images.get(&key)
-                            });
-                            let thumb = thumb.or_else(|| {
-                                let b = &page.bubbles[bubble?];
-                                if b.sticker.is_some() {
-                                    return None;
-                                }
-                                let shape = b
-                                    .style
-                                    .as_ref()
-                                    .map_or_else(|| default_style().shape, |v| v.shape.clone());
-                                self.shapes
-                                    .iter()
-                                    .find(|(v, _)| *v == shape)
-                                    .map(|(_, img)| img)
-                            });
-                            let full = bubble
-                                .map(|i| page.bubbles[i].text.clone())
-                                .unwrap_or_default();
-                            let page_id = page.id.clone();
-                            ui.key(id, |ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .h(32)
-                                    .items_center()
-                                    .gap(1)
-                                    .rounded_md()
-                                    .bg(if active || ed.group.contains(id) {
-                                        selected
-                                    } else {
-                                        bg
-                                    })
-                                    .children(|ui| {
-                                        if let Some(i) = bubble {
-                                            let mut chosen = ed.group.contains(id);
-                                            if ui
-                                                .checkbox(&mut chosen, "")
-                                                .disabled(hidden || locked)
-                                                .changed()
-                                            {
-                                                self.studio.section = Section::Main;
-                                                self.tools.switch(ed, Mode::Edit);
-                                                if chosen {
-                                                    ed.group.insert(id.clone());
-                                                    ed.selected = Some(i)
+                                            (
+                                                if b.style.as_ref().is_some_and(|s| {
+                                                    s.shape == manga_core::Shape::Text
+                                                }) {
+                                                    Icon::Type
                                                 } else {
-                                                    ed.group.remove(id);
-                                                    ed.selected = ed
-                                                        .page()
-                                                        .bubbles
-                                                        .iter()
-                                                        .position(|v| ed.group.contains(&v.id));
-                                                }
-                                                self.field_epoch += 1;
-                                            }
-                                        } else {
-                                            ui.text("").w(28);
-                                        }
-                                        let button = ui.button(&label);
-                                        let r = if let Some(img) = thumb {
-                                            button.icon(img).icon_size(24)
-                                        } else {
-                                            button.icon(icon).icon_size(15)
-                                        }
-                                        .small()
-                                        .ghost()
-                                        .w_fill()
-                                        .response();
-                                        if !full.is_empty() && full != label {
-                                            ui.tooltip(&r, &full);
-                                        }
-                                        ui.drag_source(&r, || Layer(page_id.clone(), id.clone()));
-                                        if r.clicked() && !hidden && !locked {
-                                            self.studio.section = Section::Main;
-                                            if let Some(i) = bubble {
-                                                self.tools.switch(ed, Mode::Edit);
-                                                ed.select_object(i, ui.input().shift)
-                                            } else if let Some(i) = frame {
-                                                self.tools.switch(ed, Mode::Frames);
-                                                ed.view.active = i;
-                                            }
-                                            self.field_epoch += 1;
-                                        }
-                                        let mut target = ui.drop_target::<Layer>(&r);
-                                        let mut dest = None;
-                                        if let Some(Layer(pid, from)) = target.drop()
-                                            && pid == page_id
-                                            && from != *id
-                                            && let Some(old) = ids.iter().position(|v| v == &from)
+                                                    Icon::Callout
+                                                },
+                                                {
+                                                    let text = b
+                                                        .text
+                                                        .split_whitespace()
+                                                        .collect::<Vec<_>>()
+                                                        .join(" ");
+                                                    let n = ((width - 216.) / 14.).floor().max(4.)
+                                                        as usize;
+                                                    if text.is_empty() {
+                                                        "空白".into()
+                                                    } else if text.chars().count() > n {
+                                                        format!(
+                                                            "{}…",
+                                                            text.chars()
+                                                                .take(n - 1)
+                                                                .collect::<String>()
+                                                        )
+                                                    } else {
+                                                        text
+                                                    }
+                                                },
+                                            )
+                                        };
+                                        (icon, label, ed.selected == Some(i), b.hidden, b.locked)
+                                    } else if let Some(i) = frame {
+                                        (
+                                            Icon::Film,
+                                            format!("画格 {}", i + 1),
+                                            self.tools.mode == Mode::Frames
+                                                && ed.selected.is_none()
+                                                && ed.view.active == i,
+                                            false,
+                                            false,
+                                        )
+                                    } else {
+                                        continue;
+                                    };
+                                    if active {
+                                        follow =
+                                            Some((page.id.clone(), id.clone(), ids.len() - 1 - k));
+                                    }
+                                    let asset = if let Some(i) = bubble {
+                                        page.bubbles[i].sticker.as_ref().map(|n| (n, None))
+                                    } else {
+                                        frame.and_then(|i| {
+                                            page.panels[i]
+                                                .image
+                                                .as_ref()
+                                                .map(|n| (n, page.panels[i].crop))
+                                        })
+                                    };
+                                    let thumb = asset.and_then(|(name, crop)| {
+                                        let key = format!("{name}:{crop:?}");
+                                        if self.dock.images.len() < 48
+                                            && !self.dock.images.contains_key(&key)
+                                            && let Some(img) =
+                                                atelier_native_lab::thumbnail(&ed.root, name, crop)
+                                            && let Some(bitmap) = cpui::Bitmap::from_rgba(
+                                                img.width(),
+                                                img.height(),
+                                                img.into_raw(),
+                                            )
                                         {
-                                            dest = Some((old, k))
+                                            self.dock.images.insert(key.clone(), bitmap);
                                         }
-                                        if let Some(i) = bubble {
-                                            if mini(
-                                                ui,
-                                                if hidden { "显示" } else { "隐藏" },
-                                                if hidden { Icon::EyeOff } else { Icon::Eye },
-                                                false,
-                                            ) {
-                                                ed.layer_flag(i, false)
-                                            }
-                                            if mini(
-                                                ui,
-                                                if locked { "解锁" } else { "锁定" },
-                                                if locked { Icon::Lock } else { Icon::Unlock },
-                                                false,
-                                            ) {
-                                                ed.layer_flag(i, true)
-                                            }
-                                        } else {
-                                            ui.text("").w(55);
-                                        }
-                                        if mini(ui, "上移", Icon::ChevronUp, k + 1 >= ids.len()) {
-                                            dest = Some((k, k + 1))
-                                        }
-                                        if mini(ui, "下移", Icon::ChevronDown, k == 0) {
-                                            dest = Some((k, k - 1))
-                                        }
-                                        if let Some((old, new)) = dest {
-                                            ed.place_layer(&ids[old], new);
-                                        }
+                                        self.dock.images.get(&key)
                                     });
+                                    let thumb = thumb.or_else(|| {
+                                        let b = &page.bubbles[bubble?];
+                                        if b.sticker.is_some() {
+                                            return None;
+                                        }
+                                        let shape = b.style.as_ref().map_or_else(
+                                            || default_style().shape,
+                                            |v| v.shape.clone(),
+                                        );
+                                        self.shapes
+                                            .iter()
+                                            .find(|(v, _)| *v == shape)
+                                            .map(|(_, img)| img)
+                                    });
+                                    let full = bubble
+                                        .map(|i| page.bubbles[i].text.clone())
+                                        .unwrap_or_default();
+                                    let page_id = page.id.clone();
+                                    ui.key(id, |ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .h(32)
+                                            .items_center()
+                                            .gap(1)
+                                            .rounded_md()
+                                            .bg(if active || ed.group.contains(id) {
+                                                selected
+                                            } else {
+                                                bg
+                                            })
+                                            .children(|ui| {
+                                                if let Some(i) = bubble {
+                                                    let mut chosen = ed.group.contains(id);
+                                                    if ui
+                                                        .checkbox(&mut chosen, "")
+                                                        .disabled(hidden || locked)
+                                                        .changed()
+                                                    {
+                                                        self.studio.section = Section::Main;
+                                                        self.tools.switch(ed, Mode::Edit);
+                                                        if chosen {
+                                                            ed.group.insert(id.clone());
+                                                            ed.selected = Some(i)
+                                                        } else {
+                                                            ed.group.remove(id);
+                                                            ed.selected =
+                                                                ed.page().bubbles.iter().position(
+                                                                    |v| ed.group.contains(&v.id),
+                                                                );
+                                                        }
+                                                        self.field_epoch += 1;
+                                                    }
+                                                } else {
+                                                    ui.text("").w(28);
+                                                }
+                                                let button = ui.button(&label);
+                                                let r = if let Some(img) = thumb {
+                                                    button.icon(img).icon_size(24)
+                                                } else {
+                                                    button.icon(icon).icon_size(15)
+                                                }
+                                                .small()
+                                                .ghost()
+                                                .w_fill()
+                                                .response();
+                                                if !full.is_empty() && full != label {
+                                                    ui.tooltip(&r, &full);
+                                                }
+                                                ui.drag_source(&r, || {
+                                                    Layer(page_id.clone(), id.clone())
+                                                });
+                                                if r.clicked() && !hidden && !locked {
+                                                    self.studio.section = Section::Main;
+                                                    if let Some(i) = bubble {
+                                                        self.tools.switch(ed, Mode::Edit);
+                                                        ed.select_object(i, ui.input().shift);
+                                                        edit_text = r.double_clicked()
+                                                            && !ui.input().shift
+                                                            && ed.page().bubbles[i]
+                                                                .sticker
+                                                                .is_none();
+                                                    } else if let Some(i) = frame {
+                                                        self.tools.switch(ed, Mode::Frames);
+                                                        ed.view.active = i;
+                                                    }
+                                                    self.field_epoch += 1;
+                                                }
+                                                let mut target = ui.drop_target::<Layer>(&r);
+                                                let mut dest = None;
+                                                if let Some(Layer(pid, from)) = target.drop()
+                                                    && pid == page_id
+                                                    && from != *id
+                                                    && let Some(old) =
+                                                        ids.iter().position(|v| v == &from)
+                                                {
+                                                    dest = Some((old, k))
+                                                }
+                                                if let Some(i) = bubble {
+                                                    if mini(
+                                                        ui,
+                                                        if hidden { "显示" } else { "隐藏" },
+                                                        if hidden {
+                                                            Icon::EyeOff
+                                                        } else {
+                                                            Icon::Eye
+                                                        },
+                                                        false,
+                                                    ) {
+                                                        ed.layer_flag(i, false)
+                                                    }
+                                                    if mini(
+                                                        ui,
+                                                        if locked { "解锁" } else { "锁定" },
+                                                        if locked {
+                                                            Icon::Lock
+                                                        } else {
+                                                            Icon::Unlock
+                                                        },
+                                                        false,
+                                                    ) {
+                                                        ed.layer_flag(i, true)
+                                                    }
+                                                } else {
+                                                    ui.text("").w(55);
+                                                }
+                                                if mini(
+                                                    ui,
+                                                    "上移",
+                                                    Icon::ChevronUp,
+                                                    k + 1 >= ids.len(),
+                                                ) {
+                                                    dest = Some((k, k + 1))
+                                                }
+                                                if mini(ui, "下移", Icon::ChevronDown, k == 0) {
+                                                    dest = Some((k, k - 1))
+                                                }
+                                                if let Some((old, new)) = dest {
+                                                    ed.place_layer(&ids[old], new);
+                                                }
+                                            });
+                                    });
+                                }
                             });
+                    if area.rect().h > 1. && self.dock.followed != follow {
+                        if let Some((_, _, index)) = &follow {
+                            let top = *index as f32 * 35.;
+                            let offset = ui.scroll_offset(&area);
+                            let h = area.rect().h;
+                            if top < offset || top + 32. > offset + h {
+                                ui.set_scroll_offset(&area, (top - (h - 32.) * 0.5).max(0.));
+                                ui.request_repaint();
+                            }
                         }
-                    });
+                        self.dock.followed = follow;
+                    }
                     ui.row().w_fill().items_center().gap(3).children(|ui| {
-                        ui.text(format!("P{:02}", ed.view.index + 1)).muted();
-                        ui.text("").w_fill();
+                        let summary = if ed.group.len() > 1 {
+                            format!("已选 {} 层", ed.group.len())
+                        } else if let Some(b) = ed.selected.and_then(|i| ed.page().bubbles.get(i)) {
+                            let style = b.style.clone().unwrap_or_else(default_style);
+                            let kind = if b.sticker.is_some() {
+                                "贴图"
+                            } else if style.horizontal {
+                                "横排"
+                            } else {
+                                "竖排"
+                            };
+                            format!("{kind}  {} px   {}°", style.size, style.rotation)
+                        } else if self.tools.mode == Mode::Frames
+                            && !ed.page().whole
+                            && ed.panel().is_some()
+                        {
+                            format!("画格 {}/{}", ed.view.active + 1, ed.page().panels.len())
+                        } else {
+                            String::new()
+                        };
+                        ui.text(format!("P{:02}   {summary}", ed.view.index + 1))
+                            .muted()
+                            .w_fill();
                         let frame = self.tools.mode == Mode::Frames
                             && !ed.page().whole
                             && ed.panel().is_some();
@@ -384,6 +456,10 @@ impl Window {
                     });
                 });
         });
+        if edit_text {
+            self.begin_type(None);
+            ui.request_repaint();
+        }
         ui.drag_preview(|ui| {
             if let Some(Layer(_, id)) = ui.drag_payload::<Layer>()
                 && let Some(k) = ids.iter().position(|s| s == id)

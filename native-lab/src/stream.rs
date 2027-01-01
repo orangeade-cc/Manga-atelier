@@ -240,6 +240,8 @@ impl Stream {
     }
     pub fn invalidate_page(&mut self, i: usize) {
         self.base.invalidate(&i);
+        self.thumb.invalidate(&i);
+        self.missing.remove(&i);
         if self.display.as_ref().is_some_and(|(k, _)| *k == i) {
             self.display = None
         }
@@ -464,6 +466,62 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+    #[test]
+    fn rotated_overlay_and_interleaved_frames_match_full_render() {
+        let Ok(root) = std::env::var("LAB_DEMO") else {
+            return;
+        };
+        let dir = Path::new(&root);
+        let mut src = Source::open_stream(dir).unwrap();
+        let mut queue = Stream::new(dir);
+        let mut v = View::default();
+        v.apply(Action::Goto(1), src.book.pages.len());
+        let p = &mut src.book.pages[1];
+        p.stack = crate::letters::stack(p)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let b = &mut p.bubbles[0];
+        b.text = "「等一下……」\n雪停了——".into();
+        b.style = Some(manga_core::Lettering {
+            rotation: 32,
+            outline: Some(4),
+            size: 32,
+            ..crate::letters::default_style()
+        });
+        v.layout(&src, 1200., 760., "test");
+        drain(&mut queue, &src, &mut v);
+        let before = queue.decodes;
+        src.book.pages[1].bubbles[0].center = [0.28, 0.23];
+        v.dirty = Some(1);
+        drain(&mut queue, &src, &mut v);
+        assert_eq!(queue.decodes, before);
+        let actual = queue.get(1, false).unwrap();
+        assert!(
+            queue.updated_pixels > 0
+                && queue.updated_pixels < (actual.width() * actual.height()) as usize
+        );
+        let mut expected = queue.base.pixels[&1].clone();
+        src.lettering(1, &mut expected);
+        let diff = expected
+            .data()
+            .iter()
+            .zip(actual.data())
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(diff < 300, "rotated patch differs at {diff} channels");
+        let p = &mut src.book.pages[1];
+        let bubble = p.stack.remove(p.panels.len());
+        p.stack.insert(0, bubble);
+        queue.invalidate_page(1);
+        assert!(queue.get(1, true).is_none());
+        drain(&mut queue, &src, &mut v);
+        let export = crate::paint::render(&src, 1, 1, dir).unwrap();
+        let display = queue.get(1, false).unwrap();
+        assert_eq!(export.width(), display.width());
+        assert!(export.data() == display.data());
+        assert!(expected.data() != display.data());
     }
     #[test]
     fn late_reply_does_not_replace_page_and_edit_reuses_base() {

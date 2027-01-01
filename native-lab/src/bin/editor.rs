@@ -206,83 +206,60 @@ impl Window {
         });
         self.input = false;
         if ed.group.len() > 1 {
-            ui.row().w_fill().items_center().children(|ui| {
-                ui.text(format!("已选 {} 个对象", ed.group.len()))
-                    .font_semibold()
-                    .w_fill();
-                if ui.button("取消多选").small().ghost().clicked() {
-                    ed.group.clear()
-                }
-            });
-            for (axis, labels) in [
-                ["左对齐", "水平居中", "右对齐"],
-                ["顶对齐", "垂直居中", "底对齐"],
-            ]
-            .iter()
-            .enumerate()
-            {
-                ui.row().gap(4).w_fill().children(|ui| {
-                    for (edge, label) in labels.iter().enumerate() {
-                        if ui.button(label).small().w_fill().clicked() {
-                            ed.align_group(axis, edge as i32 - 1)
+            let surface = ui.theme().surface;
+            ui.column()
+                .w_fill()
+                .bg(surface)
+                .rounded_lg()
+                .p(10)
+                .gap(8)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(format!("排列   ·   {} 个对象", ed.group.len()))
+                            .font_semibold()
+                            .w_fill();
+                        if mini(ui, "创建副本", Icon::Files, false) {
+                            ed.duplicate();
+                            self.field_epoch += 1;
                         }
-                    }
-                });
-            }
-            if ed.group.len() >= 3 {
-                ui.row().w_fill().gap(4).children(|ui| {
-                    for (axis, name) in ["水平分布", "垂直分布"].iter().enumerate() {
-                        if ui.button(name).small().w_fill().clicked() {
-                            ed.distribute(axis)
+                        if mini(ui, "删除所选", Icon::Trash, false) {
+                            ed.remove_bubble();
                         }
-                    }
-                });
-            }
-            ui.row().w_fill().gap(4).children(|ui| {
-                if ui
-                    .button("创建副本")
-                    .icon(Icon::Files)
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    ed.duplicate();
-                    self.field_epoch += 1;
-                }
-                if ui
-                    .button("删除所选")
-                    .icon(Icon::Trash)
-                    .small()
-                    .w_fill()
-                    .clicked()
-                {
-                    ed.remove_bubble();
-                }
-            });
-            let objects = ed.selected_objects();
-            if objects.iter().any(|b| b.sticker.is_none()) {
-                ui.text("文字样式").font_semibold();
-                ui.row().w_fill().gap(4).children(|ui| {
-                    for (label, delta) in [("A−", -1), ("A+", 1), ("竖排", 0), ("横排", 0)] {
-                        if ui.button(label).small().w_fill().clicked() {
-                            ed.change(|p| {
-                                for b in &mut p.bubbles {
-                                    if b.sticker.is_some() || !objects.iter().any(|v| v.id == b.id)
-                                    {
-                                        continue;
-                                    }
-                                    let style = b.style.get_or_insert_with(default_style);
-                                    if delta == 0 {
-                                        style.horizontal = label == "横排";
-                                    } else {
-                                        style.size =
-                                            style.size.saturating_add_signed(delta).clamp(6, 512);
-                                    }
+                        if mini(ui, "取消多选", Icon::Close, false) {
+                            ed.group.clear();
+                        }
+                    });
+                    for (axis, labels) in [
+                        ["左对齐", "水平居中", "右对齐"],
+                        ["顶对齐", "垂直居中", "底对齐"],
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.row().w_fill().gap(4).children(|ui| {
+                            for (edge, label) in labels.iter().enumerate() {
+                                if ui.button(label).small().w_fill().clicked() {
+                                    ed.align_group(axis, edge as i32 - 1)
                                 }
-                            })
-                        }
+                            }
+                        });
                     }
+                    ui.row().w_fill().gap(4).children(|ui| {
+                        for (axis, name) in ["水平分布", "垂直分布"].iter().enumerate() {
+                            if ui
+                                .button(name)
+                                .small()
+                                .w_fill()
+                                .disabled(ed.group.len() < 3)
+                                .clicked()
+                            {
+                                ed.distribute(axis)
+                            }
+                        }
+                    });
                 });
+            if ed.group.len() > 1 {
+                typeset::group_style(ui, ed, &mut self.input);
             }
             return;
         }
@@ -1555,7 +1532,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 13")
+    let options = Options::new("Manga Atelier  /  CPUI · 14")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1833,7 +1810,9 @@ mod tests {
                     }
                 }
             }
-            let ready = atelier_native_lab::Source::from_book(fixture).unwrap();
+            let ready = atelier_native_lab::Source::from_book(fixture)
+                .unwrap()
+                .with_assets(dir);
             atelier_native_lab::paint::preflight(&ready, &ids, dir).unwrap();
             let start = std::time::Instant::now();
             for k in 0..n {
@@ -2042,10 +2021,27 @@ mod tests {
         for _ in 0..3 {
             ctx.frame(&mut screen, &mut app);
         }
+        ctx.input.preedit = "hao".into();
+        ctx.input.preedit_cursor = Some((3, 3));
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut screen, &mut app);
+        assert!(app.inline.is_some());
+        assert!(app.draft.preview().0.ends_with("hao"));
+        assert!(!app.ed.page().bubbles.last().unwrap().text.contains("hao"));
+        ctx.input.preedit.clear();
+        ctx.input.preedit_cursor = None;
         ctx.input.text.push('好');
         ctx.frame(&mut screen, &mut app);
         ctx.frame(&mut screen, &mut app);
         snap(&mut screen, "vertical.png");
+        ctx.input.shift = true;
+        ctx.input.push_key(Key::Up);
+        for _ in 0..3 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        ctx.input.shift = false;
+        let (text, range) = app.draft.preview();
+        assert_eq!(&text[range.clone()], "好");
         ctx.input.push_key(Key::Escape);
         ctx.frame(&mut screen, &mut app);
         assert_eq!(
@@ -2137,6 +2133,25 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(250));
                     desk.frame(&mut wide, &mut app);
                     snap(&mut wide, "selection.png");
+                    let prior = app.ed.page().bubbles.clone();
+                    app.ed.style_selection(|st| {
+                        st.size = 36;
+                        st.italic = Some(true)
+                    });
+                    assert_eq!(
+                        app.ed
+                            .page()
+                            .bubbles
+                            .iter()
+                            .filter(|b| b
+                                .style
+                                .as_ref()
+                                .is_some_and(|s| s.size == 36 && s.italic == Some(true)))
+                            .count(),
+                        3
+                    );
+                    app.ed.undo(false);
+                    assert_eq!(app.ed.page().bubbles, prior);
                     app.ed.select_object(0, false);
                     app.begin_type(None);
                     for _ in 0..3 {

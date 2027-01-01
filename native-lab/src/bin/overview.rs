@@ -1,4 +1,31 @@
 use super::*;
+use manga_core::ReviewState;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    All,
+    Missing,
+    Pending,
+    Rework,
+    Passed,
+}
+#[derive(Default)]
+struct PageState {
+    missing: usize,
+    review: Option<ReviewState>,
+}
+impl PageState {
+    fn matches(&self, filter: Filter) -> bool {
+        match filter {
+            Filter::All => true,
+            Filter::Missing => self.missing > 0,
+            Filter::Pending => self.review.is_none(),
+            Filter::Rework => self.review == Some(ReviewState::Rework),
+            Filter::Passed => self.review == Some(ReviewState::Passed),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Overview {
@@ -7,6 +34,9 @@ pub(super) struct Overview {
     size: Option<(f32, f32)>,
     pub(super) movement: Option<(f32, f32, bool)>,
     query: String,
+    filter: Filter,
+    generation: Option<u64>,
+    states: Vec<PageState>,
     cells: Vec<(usize, Box2)>,
     pub(super) dragging: Option<(String, f32, f32)>,
     context: Option<String>,
@@ -15,18 +45,28 @@ pub(super) struct Overview {
     resizing: bool,
 }
 
-fn filtered(ed: &Editor, q: &str) -> Vec<usize> {
+fn filtered(ed: &Editor, q: &str, filter: Filter, states: &[PageState]) -> Vec<usize> {
     let q = q.trim().to_lowercase();
+    let number = q
+        .strip_prefix('p')
+        .unwrap_or(&q)
+        .trim()
+        .parse::<usize>()
+        .ok();
     ed.source
         .book
         .pages
         .iter()
         .enumerate()
         .filter(|(i, p)| {
-            q.is_empty()
-                || format!("{:02}", i + 1).contains(&q)
-                || p.title.to_lowercase().contains(&q)
-                || p.bubbles.iter().any(|b| b.text.to_lowercase().contains(&q))
+            states[*i].matches(filter)
+                && (if let Some(n) = number {
+                    *i + 1 == n
+                } else {
+                    q.is_empty()
+                        || p.title.to_lowercase().contains(&q)
+                        || p.bubbles.iter().any(|b| b.text.to_lowercase().contains(&q))
+                })
         })
         .map(|(i, _)| i)
         .collect()
@@ -37,7 +77,9 @@ impl Window {
         self.overview.open = true;
         self.overview.jump = true;
         self.overview.query.clear();
-        self.inline = None;
+        self.finish_type(true);
+        self.overview.filter = Filter::All;
+        self.overview.generation = None;
         self.ed.end_drag();
     }
     pub(super) fn page_browser(&mut self, ui: &mut Ui<'_>) {
@@ -149,8 +191,61 @@ impl Window {
                             close = true;
                         }
                     });
-                    let list = filtered(ed, &v.query);
-                    if !v.query.trim().is_empty() && ui.key_pressed(Key::Enter) {
+                    if v.generation != Some(ed.generation) {
+                        v.states = ed
+                            .source
+                            .book
+                            .pages
+                            .iter()
+                            .map(|p| {
+                                let panels = if p.whole {
+                                    p.full.as_slice()
+                                } else {
+                                    &p.panels
+                                };
+                                PageState {
+                                    missing: panels.iter().filter(|f| f.image.is_none()).count(),
+                                    review: atelier_native_lab::paint::status(p),
+                                }
+                            })
+                            .collect();
+                        v.generation = Some(ed.generation);
+                    }
+                    let mut list = filtered(ed, &v.query, v.filter, &v.states);
+                    ui.row().items_center().w_fill().gap(10).children(|ui| {
+                        let old = v.filter;
+                        ui.segmented(&mut v.filter).small().children(|g| {
+                            for (kind, label) in [
+                                (Filter::All, "全部"),
+                                (Filter::Missing, "缺图"),
+                                (Filter::Pending, "未检查"),
+                                (Filter::Rework, "返修"),
+                                (Filter::Passed, "通过"),
+                            ] {
+                                let count = v.states.iter().filter(|p| p.matches(kind)).count();
+                                g.item(kind, format!("{label}  {count}"));
+                            }
+                        });
+                        if old != v.filter {
+                            v.jump = true;
+                            list = filtered(ed, &v.query, v.filter, &v.states);
+                        }
+                        ui.text("").w_fill();
+                        if !v.query.trim().is_empty() {
+                            ui.text(format!("找到 {} 页", list.len())).muted();
+                        }
+                        ui.text(format!("P{:02}", ed.view.index + 1)).muted();
+                        if mini(ui, "定位当前页", Icon::Locate, false) {
+                            v.query.clear();
+                            v.filter = Filter::All;
+                            list = filtered(ed, "", v.filter, &v.states);
+                            v.jump = true;
+                        }
+                    });
+                    if !v.query.trim().is_empty()
+                        && ui.input().preedit.is_empty()
+                        && ui.key_pressed(Key::Enter)
+                    {
                         go = list.first().copied();
                     }
                     // Leave room for the page rail within the thumbnail cache, even on 4K displays.
@@ -384,6 +479,25 @@ impl Window {
             if let Some(img) = self.cache.get(i, true) {
                 f.pixels_scaled(rect(b), img.width(), img.height(), img.data(), r);
             }
+            if let Some(state) = v.states.get(i) {
+                let badge = match (&state.review, state.missing) {
+                    (Some(ReviewState::Rework), _) => Some(("返修".to_string(), 0xc4423a)),
+                    (_, n) if n > 0 => Some((format!("缺 {n}"), 0xa45a0b)),
+                    (Some(ReviewState::Passed), _) => Some(("通过".to_string(), 0x137d61)),
+                    _ => None,
+                };
+                if let Some((label, color)) = badge {
+                    let pill = Rect::new(b.0 + 5., b.1 + 5., 44., 21.);
+                    f.rounded(pill, 5., Color::hex(color));
+                    f.text(
+                        Font::ui(12.),
+                        (pill.x + 9., pill.y + 15.),
+                        &label,
+                        Color::hex(0xffffff),
+                        pill,
+                    );
+                }
+            }
             let title: String = page
                 .title
                 .chars()
@@ -434,6 +548,43 @@ impl Window {
         tap(self, ctx, screen, (395., 180.), (105., 180.));
         assert_eq!(self.ed.source.page(0).id, a);
         ctx.input.pointer = Some((335., 280.));
+        let initial_tile = self.studio.prefs.tile;
+        for (size, delta, target) in [(108., 50000., 59), (300., -50000., 0)] {
+            self.studio.prefs.tile = Some(size);
+            for _ in 0..4 {
+                ctx.frame(screen, self);
+            }
+            ctx.input.scroll = delta;
+            for _ in 0..10 {
+                ctx.frame(screen, self);
+            }
+            assert!(
+                self.overview.cells.iter().any(|(i, _)| *i == target),
+                "scroll to {target}"
+            );
+            for _ in 0..350 {
+                if self
+                    .overview
+                    .cells
+                    .iter()
+                    .all(|(i, _)| self.cache.get(*i, true).is_some())
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+                ctx.frame(screen, self);
+            }
+            assert!(
+                self.overview
+                    .cells
+                    .iter()
+                    .all(|(i, _)| self.cache.get(*i, true).is_some())
+            );
+        }
+        self.studio.prefs.tile = initial_tile;
+        for _ in 0..4 {
+            ctx.frame(screen, self);
+        }
         ctx.input.scroll = 620.;
         for _ in 0..4 {
             ctx.frame(screen, self);
@@ -450,6 +601,16 @@ impl Window {
         tap(self, ctx, screen, pt, pt);
         assert_eq!(self.ed.view.index, target);
         self.show_overview();
+        ctx.frame(screen, self);
+        assert_eq!(
+            filtered(&self.ed, "P01", Filter::All, &self.overview.states),
+            vec![0]
+        );
+        assert_eq!(
+            filtered(&self.ed, "1", Filter::All, &self.overview.states),
+            vec![0]
+        );
+        assert!(filtered(&self.ed, "", Filter::Missing, &self.overview.states).contains(&11));
         self.overview.query = "60".into();
         for _ in 0..3 {
             ctx.frame(screen, self);

@@ -442,6 +442,16 @@ impl Editor {
             self.group.clear();
         }
     }
+    pub fn style_selection(&mut self, apply: impl Fn(&mut manga_core::Lettering)) {
+        let ids = self.selection_ids();
+        self.change(|p| {
+            for b in &mut p.bubbles {
+                if b.sticker.is_none() && ids.contains(&b.id) {
+                    apply(b.style.get_or_insert_with(crate::letters::default_style));
+                }
+            }
+        });
+    }
     pub fn align_group(&mut self, axis: usize, edge: i32) {
         let ids = self.group.clone();
         self.change(|p| {

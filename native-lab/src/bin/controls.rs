@@ -874,6 +874,7 @@ impl Tools {
         self.last = None;
         ed.mask_mode = m == Mode::Mask;
         if m != Mode::Edit {
+            ed.group.clear();
             ed.selected = None
         }
         self.pending = None;

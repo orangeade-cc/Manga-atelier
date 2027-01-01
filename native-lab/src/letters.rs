@@ -142,7 +142,7 @@ pub fn bounds(b: &Bubble, w: u32, h: u32, s: f32) -> [i32; 4] {
     }
     let x = b.center[0] as f32 * w as f32;
     let y = b.center[1] as f32 * h as f32;
-    let m = 4. + s * 3.;
+    let m = 4. + s * (3. + b.style.as_ref().and_then(|st| st.outline).unwrap_or(0) as f32);
     let (tx, ty) = if b
         .style
         .as_ref()
@@ -167,8 +167,17 @@ fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
         a[3].max(b[3]),
     ]
 }
+// A custom order of overlays alone can still reuse the image and ink underneath.
+fn needs_recomposition(p: &Page) -> bool {
+    !p.whole
+        && !p.stack.is_empty()
+        && !stack(p)
+            .into_iter()
+            .take(p.panels.len())
+            .eq(p.panels.iter().map(|f| f.id.as_str()))
+}
 pub fn damage(previous: &[Bubble], page: &Page, w: u32, h: u32) -> Option<[u32; 4]> {
-    if !page.stack.is_empty() {
+    if needs_recomposition(page) {
         return Some([0, 0, w, h]);
     }
     let scale = w as f32 / page.width as f32;
@@ -265,7 +274,7 @@ impl Source {
     ) {
         let s = width as f32 / p.width as f32;
         let (w, h) = (pix.width(), pix.height());
-        let mixed = draft || (!p.stack.is_empty() && !p.whole);
+        let mixed = draft || needs_recomposition(p);
         let mut ids = stack(p);
         if draft
             && p.whole
@@ -501,13 +510,27 @@ impl Source {
                     1.,
                     x,
                     y,
-                )
+                );
+                // Vertical punctuation turns within its own cell before the layer rotates.
+                let transform = if !st.horizontal
+                    && "…—–―─（）()【】〔〕《》〈〉「」『』［］[]ー".contains(ch)
+                {
+                    transform.post_concat(Transform::from_rotate_at(90., cx + gx, cy + gy))
+                } else {
+                    transform
+                }
                 .post_concat(rotate);
+                let mut last_tint = None;
                 let mut draw = |tint: tiny_skia::ColorU8, dx: f32, dy: f32| {
-                    for px in glyph.data_mut().as_chunks_mut::<4>().0 {
-                        let a = px[3] as u16;
-                        for (dst, c) in px.iter_mut().zip([tint.red(), tint.green(), tint.blue()]) {
-                            *dst = (a * c as u16 / 255) as u8;
+                    if last_tint != Some(tint) {
+                        last_tint = Some(tint);
+                        for px in glyph.data_mut().as_chunks_mut::<4>().0 {
+                            let a = px[3] as u16;
+                            for (dst, c) in
+                                px.iter_mut().zip([tint.red(), tint.green(), tint.blue()])
+                            {
+                                *dst = (a * c as u16 / 255) as u8;
+                            }
                         }
                     }
                     pix.draw_pixmap(
