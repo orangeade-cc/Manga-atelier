@@ -204,6 +204,37 @@ impl Studio {
             _ => {}
         }
     }
+    pub(super) fn add_role(&mut self, ed: &mut Editor, mut recipe: Recipe) {
+        let k = ed.view.active;
+        let Some(f) = ed.page().panels.get(k) else {
+            return;
+        };
+        let id = (1..)
+            .map(|n| format!("role-{n}"))
+            .find(|id| f.anchors.iter().all(|a| a.id != *id))
+            .unwrap();
+        self.role = f.anchors.len();
+        if recipe.name == "未命名" {
+            recipe.name = format!("角色 {}", self.role + 1);
+        }
+        let center = [
+            0.25 + 0.25 * (self.role % 3) as f64,
+            0.4 + 0.2 * ((self.role / 3) % 2) as f64,
+        ];
+        ed.change(|p| {
+            p.panels[k].anchors.push(Anchor {
+                id,
+                center,
+                enabled: true,
+                role: recipe,
+            })
+        });
+        self.changed(ed, false);
+    }
+    pub(super) fn save_role(&mut self, role: Recipe) {
+        store(&mut self.prefs.roles, role);
+        self.save_settings()
+    }
     fn roles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
         ui.heading("角色与参考");
         if ed.page().whole {
@@ -249,13 +280,15 @@ impl Studio {
                     self.save_settings()
                 }
                 if v != *a {
-                    ed.change(|p| p.panels[k].anchors[self.role] = v)
+                    ed.change(|p| p.panels[k].anchors[self.role] = v);
+                    self.changed(ed, false)
                 }
                 if ui.button("移除角色").clicked() {
                     ed.change(|p| {
                         p.panels[k].anchors.remove(self.role);
                     });
                     self.role = 0;
+                    self.changed(ed, false);
                     return;
                 }
             }
@@ -263,19 +296,7 @@ impl Studio {
             choices.insert(0, spec::recipe());
             for r in choices {
                 if ui.button(format!("＋ {}", r.name)).w_fill().clicked() {
-                    let id = (1..)
-                        .map(|n| format!("role-{n}"))
-                        .find(|s| f.anchors.iter().all(|a| a.id != *s))
-                        .unwrap();
-                    self.role = f.anchors.len();
-                    ed.change(|p| {
-                        p.panels[k].anchors.push(Anchor {
-                            id,
-                            center: [0.5, 0.5],
-                            enabled: true,
-                            role: r,
-                        })
-                    })
+                    self.add_role(ed, r);
                 }
             }
         }

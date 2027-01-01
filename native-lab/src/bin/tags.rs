@@ -132,10 +132,11 @@ impl Hints {
         }
         let mut update = None;
         if !text.trim().is_empty() {
+            // Keep the actor selector stationary while background translations arrive.
             let height = if groups(text).take(3).count() <= 2 {
-                32
+                46
             } else {
-                66
+                88
             };
             ui.scroll().w_fill().h(height).children(|ui| {
                 ui.flow().w_fill().gap(4).children(|ui| {
@@ -146,13 +147,27 @@ impl Hints {
                         } else {
                             raw.to_owned()
                         };
-                        let caption = match gloss {
-                            Some(g) => {
-                                format!("{short}  ·  {}", g.chars().take(9).collect::<String>())
-                            }
-                            None => short,
+                        let response = if let Some(g) = gloss {
+                            let bg = ui.theme().secondary;
+                            let fixed = g.chars().take(14).collect::<String>();
+                            let (_, r) = ui
+                                .column()
+                                .gap(1)
+                                .px(7)
+                                .py(3)
+                                .bg(bg)
+                                .rounded_sm()
+                                .children_with_response(|ui| {
+                                    ui.text(&short).text_size(12);
+                                    ui.text(fixed).text_size(12).muted();
+                                });
+                            r
+                        } else {
+                            ui.button(short).small().response()
                         };
-                        let response = ui.button(caption).small().response();
+                        if raw.chars().count() > 24 {
+                            ui.tooltip(&response, raw);
+                        }
                         ui.popover(&response).children(|ui| {
                             ui.column().w(240).gap(8).children(|ui| {
                                 ui.text(raw).font_semibold();

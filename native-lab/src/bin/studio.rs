@@ -213,7 +213,7 @@ pub struct Studio {
     pub layout_count: usize,
     pub layout_name: String,
     pub role: usize,
-    pub hints: [tags::Hints; 4],
+    pub hints: [tags::Hints; 8],
     pub restore: Option<i64>,
 }
 impl Default for Studio {

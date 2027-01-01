@@ -113,7 +113,8 @@ impl Window {
             picking: false,
         })
     }
-    fn inspector(&mut self, ui: &mut Ui<'_>) {
+    fn inspector(&mut self, ui: &mut Ui<'_>, side: f32) {
+        let narrow = side < 340.;
         let ed = &mut self.ed;
         if !ed.error.is_empty() {
             ui.text(&ed.error).text_color(Color::hex(0xb53f32));
@@ -292,15 +293,52 @@ impl Window {
                 let mut width = s.size;
                 let mut angle = s.rotation;
                 let mut opacity = b.opacity.unwrap_or(1.);
-                ui.text(format!("贴图宽度 · {width} px"));
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("贴图宽度").font_semibold().w_fill();
+                    self.input |= ui
+                        .number_input(&mut width, 6..=16384)
+                        .small()
+                        .no_steppers()
+                        .w(88)
+                        .suffix(" px")
+                        .response()
+                        .focused();
+                });
                 ui.slider(
                     &mut width,
                     6..=ed.page().width.saturating_mul(2).clamp(7, 16384) as u16,
                 )
                 .w_fill();
-                ui.text(format!("旋转 · {angle}°"));
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("旋转").w_fill();
+                    if mini(ui, "重置旋转", Icon::Undo, false) {
+                        angle = 0;
+                    }
+                    self.input |= ui
+                        .number_input(&mut angle, -180..=180)
+                        .small()
+                        .no_steppers()
+                        .w(88)
+                        .suffix("°")
+                        .response()
+                        .focused();
+                });
                 ui.slider(&mut angle, -180..=180).w_fill();
-                ui.text("不透明度");
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("不透明度").w_fill();
+                    let mut percent = (opacity * 100.).round() as i32;
+                    let r = ui
+                        .number_input(&mut percent, 0..=100)
+                        .small()
+                        .no_steppers()
+                        .w(88)
+                        .suffix("%")
+                        .response();
+                    self.input |= r.focused();
+                    if r.changed() {
+                        opacity = percent as f64 / 100.;
+                    }
+                });
                 ui.slider(&mut opacity, 0.0..=1.0).w_fill();
                 if width != s.size || angle != s.rotation || opacity != b.opacity.unwrap_or(1.) {
                     ed.edit(false, |b| {
@@ -370,22 +408,62 @@ impl Window {
             ui.column()
                 .w_fill()
                 .rounded_lg()
-                .p(11)
+                .p(if narrow { 7 } else { 11 })
                 .gap(9)
                 .bg(fill)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(7).children(|ui| {
-                        ui.text("字体").muted().w(38);
-                        if ui
-                            .button(style.font.as_deref().unwrap_or("微软雅黑"))
-                            .icon(Icon::Font)
+                        ui.text("字体").muted().w(if narrow { 28 } else { 38 });
+                        let current = style.font.as_deref().unwrap_or("微软雅黑");
+                        let trigger = ui
+                            .button(current)
+                            .icon(Icon::ChevronDown)
                             .small()
                             .w_fill()
-                            .clicked()
-                        {
-                            self.fonts.open();
-                            self.studio.section = Section::Fonts;
-                        }
+                            .response();
+                        ui.tooltip(&trigger, current);
+                        ui.popover(&trigger).children(|ui| {
+                            ui.column().w(222).gap(4).children(|ui| {
+                                let mut fonts = self.studio.prefs.favorites.clone();
+                                for name in ["微软雅黑", "宋体", "黑体", "楷体", "Arial"]
+                                {
+                                    if !fonts.iter().any(|n| n == name) {
+                                        fonts.push(name.into());
+                                    }
+                                }
+                                ui.scroll()
+                                    .h((fonts.len() as f32 * 32.).min(240.))
+                                    .w_fill()
+                                    .children(|ui| {
+                                        for name in fonts {
+                                            let b = ui.button(&name).small().w_fill();
+                                            if (if style.font.as_deref().unwrap_or("微软雅黑")
+                                                == name
+                                            {
+                                                b.primary()
+                                            } else {
+                                                b.ghost()
+                                            })
+                                            .clicked()
+                                            {
+                                                style.font = Some(name);
+                                                ui.close_popover()
+                                            }
+                                        }
+                                    });
+                                if ui
+                                    .button("管理字体…")
+                                    .icon(Icon::Font)
+                                    .w_fill()
+                                    .small()
+                                    .clicked()
+                                {
+                                    self.fonts.open();
+                                    self.studio.section = Section::Fonts;
+                                    ui.close_popover();
+                                }
+                            });
+                        });
                         for (label, v) in [
                             ("B", &mut style.bold),
                             ("I", &mut style.italic),
@@ -404,7 +482,7 @@ impl Window {
                         }
                     });
                     ui.row().w_fill().items_center().gap(5).children(|ui| {
-                        ui.text("字号").muted().w(38);
+                        ui.text("字号").muted().w(if narrow { 28 } else { 38 });
                         if ui.button("A−").small().ghost().clicked() {
                             style.size = style.size.saturating_sub(1).max(6);
                         }
@@ -415,32 +493,54 @@ impl Window {
                         if ui.button("A+").small().ghost().clicked() {
                             style.size = (style.size + 1).min(512);
                         }
-                        ui.text(format!("{} px", style.size)).w(46);
+                        self.input |= ui
+                            .number_input(&mut style.size, 6..=512)
+                            .small()
+                            .no_steppers()
+                            .suffix(" px")
+                            .w(65)
+                            .response()
+                            .focused();
                     });
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        ui.text("排向").muted().w(38);
-                        ui.segmented(&mut style.horizontal).w_fill().children(|g| {
-                            g.item(false, "竖排");
-                            g.item(true, "横排");
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .gap(if narrow { 3 } else { 6 })
+                        .children(|ui| {
+                            ui.text("排向").muted().w(if narrow { 28 } else { 38 });
+                            ui.segmented(&mut style.horizontal).w_fill().children(|g| {
+                                g.item(false, "竖排");
+                                g.item(true, "横排");
+                            });
+                            let mut wrap = style.wrap.unwrap_or(9);
+                            if mini(ui, "减少每行字数", Icon::Minus, wrap <= 1) {
+                                wrap -= 1;
+                            }
+                            self.input |= ui
+                                .number_input(&mut wrap, 1..=200)
+                                .small()
+                                .no_steppers()
+                                .w(57)
+                                .suffix(" 字")
+                                .response()
+                                .focused();
+                            if mini(ui, "增加每行字数", Icon::Plus, wrap >= 200) {
+                                wrap += 1;
+                            }
+                            if wrap != s.wrap.unwrap_or(9) {
+                                style.wrap = Some(wrap);
+                            }
                         });
-                        let mut wrap = style.wrap.unwrap_or(9);
-                        if mini(ui, "减少每行字数", Icon::Minus, wrap <= 1) {
-                            wrap -= 1;
-                        }
-                        ui.text(format!("{wrap} 字"));
-                        if mini(ui, "增加每行字数", Icon::Plus, wrap >= 200) {
-                            wrap += 1;
-                        }
-                        if wrap != s.wrap.unwrap_or(9) {
-                            style.wrap = Some(wrap);
-                        }
-                    });
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        typeset::swatch(ui, "字色", &mut style.color);
-                        if style.shape != manga_core::Shape::Text {
-                            typeset::swatch(ui, "填充", &mut style.fill);
-                        }
-                    });
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .gap(if narrow { 3 } else { 8 })
+                        .children(|ui| {
+                            typeset::swatch(ui, "字色", &mut style.color);
+                            if style.shape != manga_core::Shape::Text {
+                                typeset::swatch(ui, "填充", &mut style.fill);
+                            }
+                        });
                 });
             ui.row().w_fill().items_center().children(|ui| {
                 ui.text("气泡形状").font_semibold().w_fill();
@@ -520,7 +620,14 @@ impl Window {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text("旋转");
                     ui.slider(&mut style.rotation, -180..=180).w_fill();
-                    ui.text(format!("{}°", style.rotation));
+                    self.input |= ui
+                        .number_input(&mut style.rotation, -180..=180)
+                        .small()
+                        .no_steppers()
+                        .w(65)
+                        .suffix("°")
+                        .response()
+                        .focused();
                     if mini(ui, "重置旋转", Icon::Undo, false) {
                         style.rotation = 0;
                     }
@@ -1015,9 +1122,18 @@ impl App for Window {
                         |ui| {
                             ui.scroll()
                                 .fill()
-                                .p(14)
+                                .p(
+                                    if side < 340.
+                                        || (self.tools.mode == Mode::Frames
+                                            && self.studio.section == Section::Main)
+                                    {
+                                        10
+                                    } else {
+                                        14
+                                    },
+                                )
                                 .gap(8)
-                                .children(|ui| self.inspector(ui));
+                                .children(|ui| self.inspector(ui, side));
                         },
                     );
                     if self.tools.mode == Mode::Frames
@@ -1379,7 +1495,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 11")
+    let options = Options::new("Manga Atelier  /  CPUI · 12")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -2174,6 +2290,16 @@ mod tests {
                         small.frame(&mut compact, &mut app);
                     }
                     snap(&mut compact, "compact.png");
+                    app.tools.switch(&mut app.ed, Mode::Edit);
+                    app.ed.select_object(0, false);
+                    for _ in 0..4 {
+                        small.frame(&mut compact, &mut app);
+                    }
+                    snap(&mut compact, "type-small.png");
+                    app.tools.switch(&mut app.ed, Mode::Frames);
+                    for _ in 0..4 {
+                        desk.frame(&mut wide, &mut app);
+                    }
                     for (x, mode) in [(1380., Mode::Edit), (1230., Mode::Frames)] {
                         desk.input.pointer = Some((x, 73.));
                         desk.input.down = true;
@@ -2233,6 +2359,30 @@ mod tests {
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut app);
         assert!(app.ed.generation > num, "candidate click");
+        app.tools.scene_open = true;
+        app.tools.negatives[1] = true;
+        for _ in 0..4 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        snap(&mut screen, "scene.png");
+        app.tools.scene_open = false;
+        app.tools.negatives[1] = false;
+        let actors = app.ed.page().panels[app.ed.view.active].anchors.clone();
+        app.studio.add_role(&mut app.ed, spec::recipe());
+        assert_eq!(app.studio.role, actors.len());
+        assert_eq!(
+            app.ed.page().panels[app.ed.view.active].anchors.len(),
+            actors.len() + 1
+        );
+        app.tools.hide_markers = true;
+        assert!(app.tools.anchors(&app.ed).is_empty());
+        app.tools.hide_markers = false;
+        app.ed.undo(false);
+        assert_eq!(app.ed.page().panels[app.ed.view.active].anchors, actors);
+        app.studio.role = 0;
+        for _ in 0..4 {
+            ctx.frame(&mut screen, &mut app);
+        }
         let r = app.tools.frame_bounds(&app.ed).unwrap();
         let old = app.ed.panel().unwrap().rect;
         ctx.input.pointer = Some((r.0 + 45., r.1 + 45.));

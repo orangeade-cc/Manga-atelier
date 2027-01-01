@@ -57,7 +57,9 @@ pub(super) struct Tools {
     frame_drag: Option<FrameDrag>,
     pub pan_image: bool,
     pub anchor_drag: Option<(usize, usize, usize, [f64; 2])>,
-    negative: bool,
+    pub(super) scene_open: bool,
+    pub(super) negatives: [bool; 4],
+    pub(super) hide_markers: bool,
     framing: bool,
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
@@ -98,7 +100,9 @@ impl Default for Tools {
             frame_drag: None,
             pan_image: false,
             anchor_drag: None,
-            negative: false,
+            scene_open: false,
+            negatives: [false; 4],
+            hide_markers: false,
             framing: false,
             image_drag: None,
             thumbs: Default::default(),
@@ -357,7 +361,7 @@ impl Tools {
         true
     }
     pub fn anchors(&self, ed: &Editor) -> Vec<(usize, f32, f32)> {
-        if self.mode != Mode::Frames {
+        if self.mode != Mode::Frames || self.hide_markers {
             return vec![];
         }
         let Some((paper, clip)) = ed.view.paper() else {
@@ -928,6 +932,214 @@ impl Tools {
         true
     }
 }
+fn neg_toggle(ui: &mut Ui<'_>, on: &mut bool, value: &str) {
+    let button = ui
+        .button(if value.trim().is_empty() {
+            "负词"
+        } else {
+            "负词 •"
+        })
+        .small();
+    let r = if *on {
+        button.primary()
+    } else {
+        button.ghost()
+    }
+    .response();
+    ui.tooltip(
+        &r,
+        if *on {
+            "收起负面词"
+        } else {
+            "展开负面词"
+        },
+    );
+    if r.clicked() {
+        *on = !*on
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn words(
+    ui: &mut Ui<'_>,
+    studio: &mut Studio,
+    input: &mut bool,
+    value: &mut String,
+    model: &str,
+    key: impl std::hash::Hash,
+    slot: usize,
+    height: i32,
+) {
+    ui.key(key, |ui| {
+        let r = ui.textarea(value).w_fill().h(height).response();
+        *input |= r.focused();
+        studio.hints[slot].show(ui, value, &studio.prefs, model, &r);
+    });
+}
+fn actor_inspector(
+    ui: &mut Ui<'_>,
+    ed: &mut Editor,
+    studio: &mut Studio,
+    tools: &mut Tools,
+    input: &mut bool,
+    epoch: u64,
+    model: &str,
+) {
+    let j = ed.view.active;
+    let Some(panel) = ed.page().panels.get(j).cloned() else {
+        return;
+    };
+    let count = panel.anchors.len();
+    ui.row().items_center().w_fill().gap(3).children(|ui| {
+        ui.text(format!("角色锚点  {count}"))
+            .font_semibold()
+            .w_fill();
+        if mini(
+            ui,
+            "显示或隐藏画布锚点",
+            if tools.hide_markers {
+                Icon::EyeOff
+            } else {
+                Icon::Eye
+            },
+            count == 0,
+        ) {
+            tools.hide_markers = !tools.hide_markers;
+        }
+        if ui.button("角色").small().icon(Icon::Plus).ghost().clicked() {
+            studio.add_role(ed, spec::recipe());
+        }
+        let lib = ui.button("角色库").small().response();
+        ui.popover(&lib).children(|ui| {
+            ui.column().w(231).gap(4).children(|ui| {
+                ui.scroll()
+                    .w_fill()
+                    .h((studio.prefs.roles.len() as f32 * 32.).clamp(32., 224.))
+                    .children(|ui| {
+                        if studio.prefs.roles.is_empty() {
+                            ui.text("暂无收藏").muted();
+                        }
+                        for r in studio.prefs.roles.clone() {
+                            if ui.button(&r.name).ghost().small().w_fill().clicked() {
+                                studio.add_role(ed, r);
+                                ui.close_popover();
+                            }
+                        }
+                    });
+                if ui.button("管理角色与参考").w_fill().small().clicked() {
+                    studio.section = Section::Roles;
+                    ui.close_popover();
+                }
+            });
+        });
+    });
+    if count == 0 || ed.page().panels[j].anchors.len() != count {
+        return;
+    }
+    studio.role = studio.role.min(count - 1);
+    for (row, group) in panel.anchors.chunks(3).enumerate() {
+        ui.segmented(&mut studio.role).w_fill().children(|g| {
+            for (col, a) in group.iter().enumerate() {
+                let no = row * 3 + col;
+                let name = a
+                    .role
+                    .name
+                    .chars()
+                    .take(if group.len() == 3 { 3 } else { 5 })
+                    .collect::<String>();
+                g.item(
+                    no,
+                    format!("{}  {name}{}", no + 1, if a.enabled { "" } else { " · 停" }),
+                );
+            }
+        });
+    }
+    let k = studio.role;
+    let a = &panel.anchors[k];
+    let mut actor = a.clone();
+    let mut remove = false;
+    ui.key((&ed.page().id, &panel.id, &a.id, epoch), |ui| {
+        ui.row().w_fill().items_center().gap(3).children(|ui| {
+            *input |= ui
+                .text_input(&mut actor.role.name)
+                .placeholder("角色名")
+                .w_fill()
+                .response()
+                .focused();
+            let enabled = ui.switch(&mut actor.enabled, "").response();
+            ui.tooltip(
+                &enabled,
+                if actor.enabled {
+                    "停用角色"
+                } else {
+                    "启用角色"
+                },
+            );
+            if mini(
+                ui,
+                "收藏到角色库",
+                Icon::Save,
+                actor.role.name.trim().is_empty(),
+            ) {
+                studio.save_role(actor.role.clone());
+            }
+            if mini(ui, "移除本格角色", Icon::Trash, false) {
+                remove = true
+            }
+        });
+        words(
+            ui,
+            studio,
+            input,
+            &mut actor.role.prompt,
+            model,
+            "actor",
+            2,
+            70,
+        );
+        ui.row().w_fill().items_center().gap(4).children(|ui| {
+            for (label, position) in ["X", "Y"].into_iter().zip(&mut actor.center) {
+                ui.text(label).muted();
+                let mut percent = (*position * 100.).round() as i32;
+                let r = ui
+                    .number_input(&mut percent, 0..=100)
+                    .small()
+                    .w(58)
+                    .suffix("%")
+                    .no_steppers()
+                    .response();
+                *input |= r.focused();
+                if r.changed() {
+                    *position = percent as f64 / 100.;
+                }
+            }
+            ui.text("").w_fill();
+            ui.copy_button(&actor.role.prompt);
+            neg_toggle(ui, &mut tools.negatives[3], &actor.role.negative);
+        });
+        if tools.negatives[3] {
+            words(
+                ui,
+                studio,
+                input,
+                &mut actor.role.negative,
+                model,
+                "actor-neg",
+                7,
+                52,
+            );
+        }
+    });
+    if remove {
+        ed.change(|p| {
+            p.panels[j].anchors.remove(k);
+        });
+        studio.role = k.min(count.saturating_sub(2));
+        studio.changed(ed, false)
+    } else if actor != *a {
+        ed.change(|p| p.panels[j].anchors[k] = actor);
+        studio.changed(ed, false)
+    }
+}
 fn frames(
     ui: &mut Ui<'_>,
     ed: &mut Editor,
@@ -1010,9 +1222,9 @@ fn frames(
     {
         for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
             ui.row().gap(4).items_center().children(|ui| {
-                ui.text("画格").muted();
+                ui.text("画格").muted().w(34);
                 for &k in group {
-                    let b = ui.button(k + 1).w(32).small();
+                    let b = ui.button(format!("{:02}", k + 1)).w(32).small();
                     if (if ed.view.active == k { b.primary() } else { b }).clicked() {
                         ed.view.active = k;
 
@@ -1030,204 +1242,238 @@ fn frames(
         .and_then(|a| a.params.as_ref())
         .map_or(spec::MODELS[0].1, |a| a.model.as_str())
         .to_owned();
-    let mut scene = ed.page().scene.clone();
-    ui.row().items_center().w_fill().children(|ui| {
-        ui.text("本页场景").font_semibold().w_fill();
-        ui.copy_button(&scene);
-    });
-    let focus_scene = ui.key((i, "scene", epoch), |ui| {
-        ui.textarea(&mut scene).h(54).response()
-    });
-    *input |= focus_scene.focused();
-    studio.hints[0].show(ui, &mut scene, &studio.prefs, &model, &focus_scene);
-    if scene != ed.page().scene {
-        ed.change(|p| p.scene = scene);
-        studio.changed(ed, true)
-    }
-    let Some(f) = ed.panel().cloned() else { return };
-    let mut text = f.prompt.clone();
-    ui.row().items_center().w_fill().children(|ui| {
-        ui.text(if ed.page().whole {
-            "整页描述".to_string()
-        } else {
-            format!("第 {} 格 · 画面描述", ed.view.active + 1)
-        })
-        .font_semibold()
-        .w_fill();
-        ui.copy_button(&text);
-    });
-    let focus_frame = ui.key((i, &f.id, "prompt", epoch), |ui| {
-        ui.textarea(&mut text).h(86).response()
-    });
-    *input |= focus_frame.focused();
-    studio.hints[1].show(ui, &mut text, &studio.prefs, &model, &focus_frame);
-    if text != f.prompt {
-        ed.frame_edit(|t| t.prompt = text);
-        studio.changed(ed, false)
-    }
-    if ed.page().whole
-        && let Some(local) = ed.page().panels.get(ed.view.active).cloned()
-    {
-        let k = ed.view.active;
-        let mut draft = local.prompt.clone();
-        ui.row().w_fill().items_center().children(|ui| {
-            ui.text(format!("第 {} 格 · 局部描述", k + 1))
-                .font_semibold()
-                .w_fill();
-            ui.copy_button(&draft);
-        });
-        let focus = ui.key(("local", i, &local.id, epoch), |ui| {
-            ui.textarea(&mut draft).h(70).response()
-        });
-        *input |= focus.focused();
-        studio.hints[3].show(ui, &mut draft, &studio.prefs, &model, &focus);
-        if draft != local.prompt {
-            ed.change(|p| p.panels[k].prompt = draft);
-            studio.changed(ed, true)
-        }
-        if tools.negative {
-            let mut neg = local.negative.clone();
-            ui.text("局部负面词").muted();
-            *input |= ui
-                .key(("local-neg", i, k, epoch), |ui| {
-                    ui.textarea(&mut neg).h(48).response()
+    let surface = ui.theme().surface;
+    let line = ui.theme().border;
+    ui.column().w_fill().h(1).bg(line).children(|_| {});
+    ui.column().w_fill().gap(5).p(0).children(|ui| {
+        let scene = &ed.page().scene;
+        ui.row().items_center().w_fill().gap(5).children(|ui| {
+            if ui
+                .button("本页场景")
+                .small()
+                .ghost()
+                .icon(if tools.scene_open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
                 })
-                .focused();
-            if neg != local.negative {
-                ed.change(|p| p.panels[k].negative = neg);
+                .clicked()
+            {
+                tools.scene_open = !tools.scene_open;
+            }
+            if !tools.scene_open {
+                let summary = scene.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short = if summary.is_empty() {
+                    "未填写".into()
+                } else if summary.chars().count() > 19 {
+                    format!("{}…", summary.chars().take(18).collect::<String>())
+                } else {
+                    summary
+                };
+                let r = ui.button(short).ghost().small().w_fill().response();
+                if r.clicked() {
+                    tools.scene_open = true;
+                }
+                if !scene.is_empty() {
+                    ui.tooltip(&r, scene);
+                }
+            } else {
+                ui.text("").w_fill();
+                ui.copy_button(scene);
+            }
+            neg_toggle(ui, &mut tools.negatives[0], &ed.page().scene_negative);
+        });
+        if tools.scene_open {
+            let mut value = scene.clone();
+            words(
+                ui,
+                studio,
+                input,
+                &mut value,
+                &model,
+                (i, "scene", epoch),
+                0,
+                56,
+            );
+            if value != *scene {
+                ed.change(|p| p.scene = value);
                 studio.changed(ed, true)
             }
         }
-    }
-    ui.row().w_fill().gap(3).children(|ui| {
-        if ui
-            .button("导入")
-            .icon(Icon::FolderOpen)
-            .icon_size(13)
-            .small()
-            .w_fill()
-            .clicked()
-        {
-            ui.show_file_dialog(
-                "pic",
-                cpui::FileDialog::open_files()
-                    .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
-            )
-        }
-        if ui
-            .button(if tools.negative {
-                "收起负词"
-            } else {
-                "负面词"
-            })
-            .small()
-            .w_fill()
-            .clicked()
-        {
-            tools.negative = !tools.negative
-        }
-        if ui
-            .button(if tools.framing {
-                "收起取景"
-            } else {
-                "取景"
-            })
-            .icon(Icon::Crop)
-            .icon_size(13)
-            .small()
-            .w_fill()
-            .disabled(f.image.is_none())
-            .clicked()
-        {
-            tools.framing = !tools.framing
+        if tools.negatives[0] {
+            let mut value = ed.page().scene_negative.clone();
+            ui.text("本页负面词").muted();
+            words(
+                ui,
+                studio,
+                input,
+                &mut value,
+                &model,
+                (i, "scene-neg", epoch),
+                4,
+                52,
+            );
+            if value != ed.page().scene_negative {
+                ed.change(|p| p.scene_negative = value);
+                studio.changed(ed, true)
+            }
         }
     });
-    if let Some(paths) = ui.file_dialog_result("pic")
-        && let Err(e) = ed.import_many(paths)
-    {
-        ed.error = e
-    }
-    if tools.negative {
-        let mut local = f.negative.clone();
-        ui.text("画格负面词").muted();
-        *input |= ui
-            .key((&f.id, i, "neg", epoch), |ui| {
-                ui.textarea(&mut local).h(56).response()
-            })
-            .focused();
-        if local != f.negative {
-            ed.frame_edit(|p| p.negative = local);
-            studio.changed(ed, false)
-        }
-    }
-    if f.image.is_some() && (tools.framing || tools.pan_image) {
-        let mut pos = f.framing.unwrap_or([1., 0.5, 0.5]);
-        for (j, label) in ["缩放", "水平", "垂直"].iter().enumerate() {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(*label);
-                ui.slider(&mut pos[j], if j == 0 { 1.0..=5.0 } else { 0.0..=1.0 })
-                    .w_fill();
+    let Some(f) = ed.panel().cloned() else { return };
+    ui.column()
+        .w_fill()
+        .rounded_lg()
+        .p(9)
+        .gap(6)
+        .bg(surface)
+        .children(|ui| {
+            let title: &str = if whole {
+                "整页描述"
+            } else {
+                "画面描述"
+            };
+            ui.row().items_center().gap(2).w_fill().children(|ui| {
+                ui.text(title).font_semibold().w_fill();
+                if mini(ui, "导入图片", Icon::FolderOpen, false) {
+                    ui.show_file_dialog(
+                        "pic",
+                        cpui::FileDialog::open_files()
+                            .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
+                    );
+                }
+                if mini(ui, "调整取景", Icon::Crop, f.image.is_none()) {
+                    tools.framing = !tools.framing;
+                }
+                ui.copy_button(&f.prompt);
+                neg_toggle(ui, &mut tools.negatives[1], &f.negative);
             });
-        }
-        if pos != f.framing.unwrap_or([1., 0.5, 0.5]) {
-            ed.frame_edit(|t| t.framing = Some(pos))
-        }
-    }
-    if let Some(panel) = ed.page().panels.get(ed.view.active).cloned()
-        && !panel.anchors.is_empty()
-    {
-        let j = ed.view.active;
-        ui.row().items_center().w_fill().children(|ui| {
-            ui.text("角色锚点").font_semibold().w_fill();
-            if ui
-                .button("角色库")
-                .ghost()
-                .small()
-                .icon(Icon::Plus)
-                .clicked()
-            {
-                studio.section = Section::Roles
+            let mut value = f.prompt.clone();
+            words(
+                ui,
+                studio,
+                input,
+                &mut value,
+                &model,
+                (i, &f.id, "prompt", epoch),
+                1,
+                if whole { 62 } else { 82 },
+            );
+            if value != f.prompt {
+                ed.frame_edit(|t| t.prompt = value);
+                studio.changed(ed, false)
             }
-        });
-        studio.role = studio.role.min(panel.anchors.len() - 1);
-        for (row, group) in panel.anchors.chunks(3).enumerate() {
-            ui.row().w_fill().gap(4).children(|ui| {
-                for (col, a) in group.iter().enumerate() {
-                    let k = row * 3 + col;
-                    let name = a.role.name.chars().take(6).collect::<String>();
-                    let b = ui.button(format!("{}  {name}", k + 1)).small().w_fill();
-                    if (if studio.role == k { b.primary() } else { b }).clicked() {
-                        studio.role = k
+            if tools.negatives[1] {
+                let mut v = f.negative.clone();
+                ui.text(if whole {
+                    "整页负面词"
+                } else {
+                    "本格负面词"
+                })
+                .muted();
+                words(
+                    ui,
+                    studio,
+                    input,
+                    &mut v,
+                    &model,
+                    (i, &f.id, "neg", epoch),
+                    5,
+                    54,
+                );
+                if v != f.negative {
+                    ed.frame_edit(|t| t.negative = v);
+                    studio.changed(ed, false)
+                }
+            }
+            if let Some(paths) = ui.file_dialog_result("pic")
+                && let Err(e) = ed.import_many(paths)
+            {
+                ed.error = e
+            }
+            if f.image.is_some() && (tools.framing || tools.pan_image) {
+                let mut pos = f.framing.unwrap_or([1., 0.5, 0.5]);
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("取景").font_semibold().w_fill();
+                    if mini(ui, "还原取景", Icon::Undo, false) {
+                        pos = [1., 0.5, 0.5];
+                    }
+                });
+                for (j, label) in ["缩放", "水平", "垂直"].iter().enumerate() {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.text(*label).muted();
+                        let range = if j == 0 { 100..=500 } else { 0..=100 };
+                        let mut percent = (pos[j] * 100.).round() as i32;
+                        let change = ui.slider(&mut percent, range.clone()).w_fill().changed();
+                        let r = ui
+                            .number_input(&mut percent, range)
+                            .no_steppers()
+                            .small()
+                            .w(65)
+                            .suffix("%")
+                            .response();
+                        *input |= r.focused();
+                        if change || r.changed() {
+                            pos[j] = percent as f64 / 100.;
+                        }
+                    });
+                }
+                if pos != f.framing.unwrap_or([1., 0.5, 0.5]) {
+                    ed.frame_edit(|t| t.framing = Some(pos));
+                }
+            }
+            if whole && let Some(local) = ed.page().panels.get(ed.view.active).cloned() {
+                let k = ed.view.active;
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text(format!("第 {} 格 · 局部描述", k + 1))
+                        .font_semibold()
+                        .w_fill();
+                    ui.copy_button(&local.prompt);
+                    neg_toggle(ui, &mut tools.negatives[2], &local.negative);
+                });
+                let mut v = local.prompt.clone();
+                words(
+                    ui,
+                    studio,
+                    input,
+                    &mut v,
+                    &model,
+                    (i, &local.id, "local", epoch),
+                    3,
+                    64,
+                );
+                if v != local.prompt {
+                    ed.change(|p| p.panels[k].prompt = v);
+                    studio.changed(ed, true)
+                }
+                if tools.negatives[2] {
+                    let mut neg = local.negative.clone();
+                    ui.text("局部负面词").muted();
+                    words(
+                        ui,
+                        studio,
+                        input,
+                        &mut neg,
+                        &model,
+                        (i, &local.id, "local-neg", epoch),
+                        6,
+                        52,
+                    );
+                    if neg != local.negative {
+                        ed.change(|p| p.panels[k].negative = neg);
+                        studio.changed(ed, true)
                     }
                 }
-            });
-        }
-        let k = studio.role;
-        let actor = &panel.anchors[k];
-        let mut text = actor.role.prompt.clone();
-        let focus_actor = ui.key((i, &panel.id, &actor.id, epoch), |ui| {
-            ui.textarea(&mut text).h(74).response()
+            }
         });
-        *input |= focus_actor.focused();
-        studio.hints[2].show(ui, &mut text, &studio.prefs, &model, &focus_actor);
-        if text != actor.role.prompt {
-            ed.change(|p| p.panels[j].anchors[k].role.prompt = text);
-            studio.changed(ed, false)
-        }
-    }
-    if tools.negative {
-        let mut scene_negative = ed.page().scene_negative.clone();
-        ui.text("本页负面词").muted();
-        *input |= ui
-            .key((i, "negative", epoch), |ui| {
-                ui.textarea(&mut scene_negative).h(52).response()
-            })
-            .focused();
-        if scene_negative != ed.page().scene_negative {
-            ed.change(|p| p.scene_negative = scene_negative);
-            studio.changed(ed, true)
-        }
-    }
+    ui.column()
+        .w_fill()
+        .rounded_lg()
+        .p(9)
+        .gap(6)
+        .bg(surface)
+        .children(|ui| {
+            actor_inspector(ui, ed, studio, tools, input, epoch, &model);
+        });
     if ui
         .button("组合预览")
         .icon(if tools.composite {
@@ -1360,9 +1606,12 @@ pub(super) fn candidates(
         let count = order.len();
         let mut shift = 0.;
         ui.row().w_fill().items_center().gap(5).children(|ui| {
-            ui.text(format!("候选稿   {count}"))
-                .font_semibold()
-                .w_fill();
+            ui.text(format!(
+                "{}候选  {count}",
+                if ed.page().whole { "整页" } else { "本格" }
+            ))
+            .font_semibold()
+            .w_fill();
             if mini(ui, "向左滚动", Icon::ChevronLeft, tools.first == 0) {
                 shift = -step * 2.;
             }
