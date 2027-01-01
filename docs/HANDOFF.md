@@ -100,3 +100,9 @@ set_panel_anchors 传 page_id、panel_id 和完整 anchors 数组，空数组清
 
 ### Preview 11
 artist.params 可选 cfg_rescale（0–1）、quality、variety 和 resolution（原始宽高，漫画生成仍按画格选尺寸）。新增 k_dpmpp_2s_ancestral。模型新增 nai-diffusion-5-full-medium、nai-diffusion-4-5-full、nai-diffusion-4-5-curated、nai-diffusion-4-full、nai-diffusion-4-curated-preview。Medium 请求固定 14 步、Euler a、重度负面预设。V4 系列最多 6 个启用角色，V4.5 参考强度不超过 1，V4 不接受精准参考。贴图 style.size 表示宽度，范围 6–16384。普通文字仍为 6–512。
+
+## 读取原生编辑器的当前页
+
+打开 CPUI 编辑器后运行 `manga context`。返回最近获取焦点的窗口、工程路径、磁盘修订号 revision、会话内变动计数 generation、工程是否有未保存内容 dirty、当前页码和页数、选中对象 selected_id、缩放、总览状态及完整当前页。默认省略候选历史，按需加 `--candidates`。详见 examples/context.ps1。
+
+接单时记录 session、page.id 和 selected_id。后续查询用 `manga context --session <id>`，并核对页和对象是否改变。关闭窗口后该会话失效。读取不写工程，不触发撤销或保存。此接口只读，磁盘上的 inspect/apply 不包含未保存的草稿。有未保存修改时先协调保存再改磁盘工程。仅原生编辑版提供此会话。

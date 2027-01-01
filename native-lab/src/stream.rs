@@ -189,6 +189,8 @@ pub struct Stream {
     base: Lru<usize>,
     thumb: Lru<usize>,
     display: Option<(usize, Pixmap)>,
+    previous: Vec<manga_core::Bubble>,
+    pub updated_pixels: usize,
     missing: std::collections::HashSet<usize>,
     pub decodes: usize,
     pub asset_bytes: usize,
@@ -215,6 +217,8 @@ impl Stream {
             base: Lru::new(BASE),
             thumb: Lru::new(MINI),
             display: None,
+            previous: vec![],
+            updated_pixels: 0,
             missing: Default::default(),
             decodes: 0,
             asset_bytes: 0,
@@ -310,12 +314,36 @@ impl Stream {
             } else {
                 self.thumb.invalidate(&j)
             }
-            self.display = None;
+            if let Some((id, image)) = &mut self.display
+                && *id == j
+                && let Some(base) = self.base.pixels.get(&j)
+            {
+                let (w, h) = (base.width(), base.height());
+                if let Some([x, y, x2, y2]) =
+                    crate::letters::damage(&self.previous, src.page(j), w, h)
+                    && let Some(area) =
+                        tiny_skia::IntRect::from_ltrb(x as i32, y as i32, x2 as i32, y2 as i32)
+                    && let Some(mut patch) = base.clone_rect(area)
+                {
+                    self.updated_pixels = (patch.width() * patch.height()) as usize;
+                    src.letter_region(j, &mut patch, [w, h], [x, y]);
+                    image.draw_pixmap(
+                        x as i32,
+                        y as i32,
+                        patch.as_ref(),
+                        &PixmapPaint::default(),
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                self.previous.clone_from(&src.page(j).bubbles);
+            }
         }
         if v.overview {
             self.display = None
         } else if self.display.as_ref().map(|x| x.0) != Some(i) {
             self.display = self.base.pixels.get(&i).map(|image| {
+                self.previous.clone_from(&src.page(i).bubbles);
                 let mut composed = image.clone();
                 src.lettering(i, &mut composed);
                 (i, composed)
@@ -441,6 +469,16 @@ mod tests {
         v.dirty = Some(1);
         drain(&mut queue, &src, &mut v);
         assert_eq!(queue.decodes, before);
+        assert!((1..832 * 1216).contains(&queue.updated_pixels));
+        let mut full = queue.base.pixels[&1].clone();
+        src.lettering(1, &mut full);
+        let diff = full
+            .data()
+            .iter()
+            .zip(queue.get(1, false).unwrap().data())
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(diff < 150, "difference {diff}");
         assert_ne!(rendered.data(), queue.get(1, false).unwrap().data());
         assert!(queue.cached_bytes() <= BASE + MINI + DECODE + 8 * MIB);
     }

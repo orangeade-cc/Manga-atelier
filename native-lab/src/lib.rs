@@ -1,5 +1,5 @@
 pub use image::{Frame, RgbaImage};
-use manga_core::{Book, Page, Panel, Project, Shape};
+use manga_core::{Book, Page, Panel, Project};
 use std::{collections::HashMap, path::Path};
 use tiny_skia::{
     Color, FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, Rect, SpreadMode, Stroke,
@@ -124,6 +124,9 @@ impl Source {
             .and_then(|db| db.snapshot(None))
             .map_err(|e| e.to_string())?
             .book;
+        Self::from_book(book)
+    }
+    pub fn from_book(book: Book) -> Result<Self, String> {
         book.validate().map_err(|e| e.to_string())?;
         if book.pages.is_empty() {
             return Err("工程还没有页面".into());
@@ -174,118 +177,9 @@ impl Source {
         self.lettering(i, &mut pix);
         RgbaImage::from_raw(w, h, pix.take()).unwrap()
     }
-    fn lettering(&self, i: usize, pix: &mut Pixmap) {
-        let p = self.page(i);
-        let (w, h) = (pix.width(), pix.height());
-        let s = w as f32 / p.width as f32;
-        for b in p.bubbles.iter().filter(|b| !b.hidden) {
-            let Some(st) = b.style.as_ref() else { continue };
-            let (cx, cy) = (b.center[0] as f32 * w as f32, b.center[1] as f32 * h as f32);
-            let fs = st.size as f32 * s;
-            let n = b.text.chars().count() as f32;
-            let long = (n * 0.58 + 0.9) * fs;
-            let (rx, ry) = if st.horizontal {
-                (long, 1.34 * fs)
-            } else {
-                (1.34 * fs, long)
-            };
-            if !matches!(st.shape, Shape::Text) {
-                let stroke = Stroke {
-                    width: 1.6 * s,
-                    ..Default::default()
-                };
-                if st.tail {
-                    let mut path = PathBuilder::new();
-                    path.move_to(cx - 0.4 * fs, cy);
-                    path.line_to(b.tail[0] as f32 * w as f32, b.tail[1] as f32 * h as f32);
-                    path.line_to(cx + 0.4 * fs, cy);
-                    path.close();
-                    let path = path.finish().unwrap();
-                    pix.fill_path(
-                        &path,
-                        &ink(Color::WHITE),
-                        FillRule::Winding,
-                        Transform::identity(),
-                        None,
-                    );
-                    pix.stroke_path(
-                        &path,
-                        &ink(Color::BLACK),
-                        &stroke,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-                let ellipse = PathBuilder::from_oval(
-                    Rect::from_xywh(cx - rx, cy - ry, 2. * rx, 2. * ry).unwrap(),
-                )
-                .unwrap();
-                pix.fill_path(
-                    &ellipse,
-                    &ink(Color::WHITE),
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-                pix.stroke_path(
-                    &ellipse,
-                    &ink(Color::BLACK),
-                    &stroke,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            for (j, ch) in b.text.chars().enumerate() {
-                use ab_glyph::Font;
-                let key = (ch, fs.to_bits());
-                let mut cache = self.glyphs.borrow_mut();
-                if !cache.touch(&key) {
-                    let Some(glyph) = self
-                        .font()
-                        .outline_glyph(self.font().glyph_id(ch).with_scale((fs * 1.3).min(600.)))
-                    else {
-                        continue;
-                    };
-                    let bounds = glyph.px_bounds();
-                    let Some(mut mask) = Pixmap::new(bounds.width() as u32, bounds.height() as u32)
-                    else {
-                        continue;
-                    };
-                    let stride = mask.width() as usize;
-                    glyph.draw(|x, y, c| {
-                        mask.data_mut()[(y as usize * stride + x as usize) * 4 + 3] =
-                            (c * 255.) as u8
-                    });
-                    cache.put(key, mask);
-                }
-                let Some(m) = cache.pixels.get(&key) else {
-                    continue;
-                };
-                let step = (j as f32 - (n - 1.) * 0.5) * fs * 1.07;
-                let x = (cx - m.width() as f32 * 0.5 + if st.horizontal { step } else { 0. })
-                    .round() as i32;
-                let y = (cy - m.height() as f32 * 0.5 + if st.horizontal { 0. } else { step })
-                    .round() as i32;
-                for (at, pixel) in m.data().as_chunks::<4>().0.iter().enumerate() {
-                    let a = pixel[3];
-                    if a == 0 {
-                        continue;
-                    }
-                    let dx = at % m.width() as usize;
-                    let dy = at / m.width() as usize;
-                    let (u, v) = (x + dx as i32, y + dy as i32);
-                    if u >= 0 && v >= 0 && u < w as i32 && v < h as i32 {
-                        let off = (v as usize * w as usize + u as usize) * 4;
-                        for c in &mut pix.data_mut()[off..off + 3] {
-                            *c = ((*c as u16 * (255 - a) as u16) / 255) as u8;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 pub mod bench;
+pub mod letters;
 pub mod scene;
 pub mod stream;
 
@@ -345,3 +239,5 @@ mod tests {
         assert!(Cache::<RgbaImage>::default().map.is_empty());
     }
 }
+
+pub mod editor;

@@ -6,6 +6,7 @@ version="0.1.0"
 edition="2024"
 license="AGPL-3.0-only"
 [dependencies]
+manga-core={path="../../crates/manga-core"}
 atelier-native-lab={path=".."}
 cpui = {version="=0.5.0"}
 [[bin]]
@@ -16,3 +17,6 @@ opt-level=2
 [[bin]]
 name="atelier-reader"
 path="../src/bin/reader.rs"
+[[bin]]
+name="atelier-editor"
+path="../src/bin/editor.rs"

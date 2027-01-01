@@ -121,21 +121,16 @@ impl View {
             }
             let dx = x - b.0 - b.2 * t.center[0] as f32;
             let dy = y - b.1 - b.3 * t.center[1] as f32;
-            let fs = t.style.as_ref().map_or(18., |s| s.size as f32) * b.2
-                / src.page(self.index).width as f32;
-            let long = fs * (0.58 * t.text.chars().count() as f32 + 0.9);
-            let (rx, ry) = if t.style.as_ref().is_some_and(|s| s.horizontal) {
-                (long, fs * 1.34)
-            } else {
-                (fs * 1.34, long)
-            };
+            let layout = crate::letters::Layout::new(t);
+            let scale = b.2 / src.page(self.index).width as f32;
+            let (rx, ry) = (layout.rx * scale, layout.ry * scale);
             if dx.abs() < rx && dy.abs() < ry {
                 self.drag = Some((id, dx, dy));
                 break;
             }
         }
     }
-    fn paper(&self) -> Option<(Box2, Box2)> {
+    pub fn paper(&self) -> Option<(Box2, Box2)> {
         self.ops.iter().find_map(|op| match op {
             Op::Pic(_, false, b, clip) => Some((*b, *clip)),
             _ => None,
@@ -196,12 +191,19 @@ impl View {
             }
         }
     }
+    pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.has(x, y))
+            .map(|(_, a)| *a)
+    }
     pub fn click(&mut self, x: f32, y: f32, n: usize) {
         if let Some(&(_, a)) = self.hits.iter().rev().find(|(r, _)| r.has(x, y)) {
             self.apply(a, n)
         }
     }
-    fn rect(&mut self, r: Box2, c: u32, radius: f32) {
+    pub fn rect(&mut self, r: Box2, c: u32, radius: f32) {
         self.ops.push(Op::Rect(r, c, radius))
     }
     fn text(&mut self, x: f32, y: f32, s: f32, c: u32, t: impl Into<String>) {
@@ -230,6 +232,12 @@ impl View {
         self.text(x, y + n as f32 * 20., 13., INK, line)
     }
     pub fn layout(&mut self, src: &Source, w: f32, h: f32, backend: &str) {
+        self.build(src, w, h, Some(backend))
+    }
+    pub fn canvas(&mut self, src: &Source, w: f32, h: f32) {
+        self.build(src, w + 272., h, None)
+    }
+    fn build(&mut self, src: &Source, w: f32, h: f32, backend: Option<&str>) {
         self.ops.clear();
         self.hits.clear();
         let count = src.book.pages.len();
@@ -255,13 +263,15 @@ impl View {
         );
         self.button(right - 135., 34., "+", Action::Zoom(1. / 0.85), false);
         self.button(right - 86., 66., "总览", Action::Grid, self.overview);
-        self.text(
-            right + 18.,
-            17.,
-            13.,
-            SUB,
-            format!("原生预览   /   {backend}"),
-        );
+        if let Some(backend) = backend {
+            self.text(
+                right + 18.,
+                17.,
+                13.,
+                SUB,
+                format!("原生预览   /   {backend}"),
+            );
+        }
         self.rect(Box2(0., 51., w, 1.), LINE, 0.);
         self.rect(Box2(0., 52., l, h - 52.), BG, 0.);
         self.text(
@@ -346,6 +356,9 @@ impl View {
                     self.text(x0 + 7., y0 + 2., 12., WHITE, (k + 1).to_string());
                 }
             }
+        }
+        if backend.is_none() {
+            return;
         }
         let a = right + 18.;
         self.text(

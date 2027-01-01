@@ -13,6 +13,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 读取最近操作的原生编辑窗口，包含未保存的当前页
+    Context {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        candidates: bool,
+    },
     /// 在新目录创建空白工程
     Create {
         dir: PathBuf,
@@ -61,6 +68,10 @@ enum Command {
 
 fn run() -> Result<Value> {
     Ok(match Cli::parse().command {
+        Command::Context {
+            session,
+            candidates,
+        } => manga_core::live::context(session.as_deref(), candidates)?,
         Command::Create { dir, title } => json!(Project::create(&dir, title)?.snapshot(None)?),
         Command::Inspect { dir, revision } => {
             json!(Project::open(&dir, false)?.snapshot(revision)?)

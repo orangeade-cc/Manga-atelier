@@ -342,6 +342,7 @@ version = "0.1.0"
 dependencies = [
  "atelier-native-lab",
  "cpui",
+ "manga-core",
 ]
 
 [[package]]
@@ -1408,6 +1409,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "uds_windows",
 ]
 
 [[package]]
