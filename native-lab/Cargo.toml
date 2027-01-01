@@ -1,0 +1,12 @@
+[workspace]
+[package]
+autobins = false
+name = "atelier-native-lab"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+[dependencies]
+manga-core = {path="../crates/manga-core"}
+image = {version="0.25",default-features=false,features=["png","jpeg","webp"]}
+tiny-skia = "0.11"
+ab_glyph = "0.2"

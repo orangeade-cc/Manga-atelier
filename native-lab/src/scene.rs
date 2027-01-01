@@ -1,0 +1,415 @@
+use crate::{RgbaImage, Source};
+use std::collections::{HashMap, VecDeque};
+#[derive(Clone, Copy, Debug)]
+pub struct Box2(pub f32, pub f32, pub f32, pub f32);
+impl Box2 {
+    pub fn has(self, x: f32, y: f32) -> bool {
+        x >= self.0 && x < self.0 + self.2 && y >= self.1 && y < self.1 + self.3
+    }
+    pub fn expand(self, g: f32) -> Self {
+        Self(self.0 - g, self.1 - g, self.2 + g * 2., self.3 + g * 2.)
+    }
+}
+pub enum Op {
+    Rect(Box2, u32, f32),
+    Text(f32, f32, f32, u32, String),
+    Pic(usize, bool, Box2, Box2),
+}
+#[derive(Clone, Copy)]
+pub enum Action {
+    Goto(usize),
+    Panel(usize),
+    Move(isize),
+    Zoom(f32),
+    Fit,
+    Grid,
+}
+pub struct View {
+    pub index: usize,
+    pub zoom: f32,
+    pub overview: bool,
+    pub grid_start: usize,
+    pub active: usize,
+    pub dirty: Option<usize>,
+    drag: Option<(usize, f32, f32)>,
+    pub ops: Vec<Op>,
+    hits: Vec<(Box2, Action)>,
+}
+pub struct Cache<T> {
+    pub map: HashMap<(usize, bool), T>,
+    order: VecDeque<usize>,
+}
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+impl<T> Cache<T> {
+    pub fn prepare(
+        &mut self,
+        source: &Source,
+        v: &mut View,
+        convert: impl Fn(RgbaImage) -> T,
+        mut release: impl FnMut(T),
+    ) {
+        if let Some(i) = v.dirty.take() {
+            for small in [false, true] {
+                if let Some(old) = self.map.remove(&(i, small)) {
+                    release(old)
+                }
+            }
+        }
+        for op in &v.ops {
+            if let Op::Pic(i, small, ..) = *op {
+                if !small {
+                    self.order.retain(|x| *x != i);
+                    self.order.push_back(i);
+                    if self.order.len() > 8 {
+                        let old = self.order.pop_front().unwrap();
+                        if let Some(img) = self.map.remove(&(old, false)) {
+                            release(img)
+                        }
+                    }
+                }
+                self.map
+                    .entry((i, small))
+                    .or_insert_with(|| convert(source.render(i, small)));
+            }
+        }
+    }
+}
+const INK: u32 = 0x1a2737;
+const SUB: u32 = 0x53647a;
+const BLUE: u32 = 0x1769d5;
+const SOFT: u32 = 0xe5f0ff;
+const BG: u32 = 0xf5f7fa;
+const LINE: u32 = 0xdbe1e9;
+const WHITE: u32 = 0xffffff;
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            index: 1,
+            zoom: 1.,
+            overview: false,
+            grid_start: 0,
+            active: 0,
+            dirty: None,
+            drag: None,
+            ops: vec![],
+            hits: vec![],
+        }
+    }
+}
+impl View {
+    pub fn begin(&mut self, src: &Source, x: f32, y: f32) {
+        self.drag = None;
+        if self.overview {
+            return;
+        }
+        let Some((b, clip)) = self.paper() else {
+            return;
+        };
+        if !clip.has(x, y) {
+            return;
+        }
+        for (id, t) in src.page(self.index).bubbles.iter().enumerate().rev() {
+            if t.hidden || t.locked {
+                continue;
+            }
+            let dx = x - b.0 - b.2 * t.center[0] as f32;
+            let dy = y - b.1 - b.3 * t.center[1] as f32;
+            let fs = t.style.as_ref().map_or(18., |s| s.size as f32) * b.2
+                / src.page(self.index).width as f32;
+            let long = fs * (0.58 * t.text.chars().count() as f32 + 0.9);
+            let (rx, ry) = if t.style.as_ref().is_some_and(|s| s.horizontal) {
+                (long, fs * 1.34)
+            } else {
+                (fs * 1.34, long)
+            };
+            if dx.abs() < rx && dy.abs() < ry {
+                self.drag = Some((id, dx, dy));
+                break;
+            }
+        }
+    }
+    fn paper(&self) -> Option<(Box2, Box2)> {
+        self.ops.iter().find_map(|op| match op {
+            Op::Pic(_, false, b, clip) => Some((*b, *clip)),
+            _ => None,
+        })
+    }
+    pub fn held(&self) -> bool {
+        self.drag.is_some()
+    }
+    pub fn move_to(&mut self, src: &mut Source, x: f32, y: f32) {
+        if let (Some((id, dx, dy)), Some((b, _))) = (self.drag, self.paper()) {
+            let t = &mut src.book.pages[self.index].bubbles[id];
+            let center = [
+                ((x - dx - b.0) / b.2).clamp(0., 1.) as f64,
+                ((y - dy - b.1) / b.3).clamp(0., 1.) as f64,
+            ];
+            if t.center != center {
+                t.center = center;
+                self.dirty = Some(self.index)
+            }
+        }
+    }
+    pub fn release(&mut self) {
+        self.drag = None
+    }
+
+    pub fn apply(&mut self, a: Action, len: usize) {
+        self.release();
+        match a {
+            Action::Goto(i) => {
+                self.index = i;
+                self.active = 0;
+                self.overview = false;
+                self.zoom = 1.
+            }
+            Action::Panel(i) => self.active = i,
+            Action::Move(d) => {
+                if self.overview {
+                    self.grid_start = self
+                        .grid_start
+                        .saturating_add_signed(d * 12)
+                        .min(len.saturating_sub(12))
+                } else {
+                    self.index = self.index.saturating_add_signed(d).min(len - 1);
+                    self.active = 0
+                }
+            }
+            Action::Zoom(f) => {
+                self.overview = false;
+                self.zoom = (self.zoom * f).clamp(0.4, 3.)
+            }
+            Action::Fit => {
+                self.zoom = 1.;
+                self.overview = false
+            }
+            Action::Grid => {
+                self.overview = !self.overview;
+                self.grid_start = self.index / 12 * 12
+            }
+        }
+    }
+    pub fn click(&mut self, x: f32, y: f32, n: usize) {
+        if let Some(&(_, a)) = self.hits.iter().rev().find(|(r, _)| r.has(x, y)) {
+            self.apply(a, n)
+        }
+    }
+    fn rect(&mut self, r: Box2, c: u32, radius: f32) {
+        self.ops.push(Op::Rect(r, c, radius))
+    }
+    fn text(&mut self, x: f32, y: f32, s: f32, c: u32, t: impl Into<String>) {
+        self.ops.push(Op::Text(x, y, s, c, t.into()))
+    }
+    fn button(&mut self, x: f32, w: f32, label: &str, a: Action, sel: bool) {
+        let r = Box2(x, 11., w, 30.);
+        self.rect(r, if sel { BLUE } else { 0xeef1f5 }, 6.);
+        self.text(x + 10., 17., 13., if sel { WHITE } else { INK }, label);
+        self.hits.push((r, a))
+    }
+    fn wrap(&mut self, x: f32, y: f32, t: &str, limit: usize) {
+        let mut line = String::new();
+        let mut n = 0;
+        for w in t.split_whitespace() {
+            if line.len() + w.len() > 32 && !line.is_empty() {
+                self.text(x, y + n as f32 * 20., 13., INK, std::mem::take(&mut line));
+                n += 1;
+                if n >= limit {
+                    return;
+                }
+            }
+            line.push_str(w);
+            line.push(' ');
+        }
+        self.text(x, y + n as f32 * 20., 13., INK, line)
+    }
+    pub fn layout(&mut self, src: &Source, w: f32, h: f32, backend: &str) {
+        self.ops.clear();
+        self.hits.clear();
+        let count = src.book.pages.len();
+        self.index = self.index.min(count - 1);
+        let i = self.index;
+        let p = src.page(i);
+        let l = 158.;
+        let right = w - 272.;
+        let mid = right - l;
+        self.rect(Box2(0., 0., w, h), WHITE, 0.);
+        self.rect(Box2(0., 0., 5., 52.), BLUE, 0.);
+        self.text(18., 14., 17., INK, "Manga Atelier");
+        self.text(169., 17., 13., SUB, &src.book.title);
+        self.button(right - 336., 39., "‹", Action::Move(-1), false);
+        self.button(right - 293., 38., "›", Action::Move(1), false);
+        self.button(right - 240., 34., "−", Action::Zoom(0.85), false);
+        self.button(
+            right - 202.,
+            63.,
+            &format!("{:.0}%", self.zoom * 100.),
+            Action::Fit,
+            false,
+        );
+        self.button(right - 135., 34., "+", Action::Zoom(1. / 0.85), false);
+        self.button(right - 86., 66., "总览", Action::Grid, self.overview);
+        self.text(
+            right + 18.,
+            17.,
+            13.,
+            SUB,
+            format!("原生预览   /   {backend}"),
+        );
+        self.rect(Box2(0., 51., w, 1.), LINE, 0.);
+        self.rect(Box2(0., 52., l, h - 52.), BG, 0.);
+        self.text(
+            18.,
+            66.,
+            13.,
+            SUB,
+            format!("页面     {:02}  /  {count}", i + 1),
+        );
+        let row = ((h - 100.) / 5.).min(165.);
+        let start = i.saturating_sub(2).min(count.saturating_sub(5));
+        for j in start..(start + 5).min(count) {
+            let y = 94. + row * (j - start) as f32;
+            let hit = Box2(8., y, l - 16., row - 4.);
+            if j == i {
+                self.rect(hit, SOFT, 7.)
+            }
+            let nh = (row - 20.).max(16.);
+            let nw = nh * 0.684;
+            let rect = Box2(50., y + 8., nw, nh);
+            self.rect(rect.expand(1.), if j == i { BLUE } else { LINE }, 1.);
+            self.ops.push(Op::Pic(j, true, rect, rect));
+            self.text(
+                18.,
+                y + 10.,
+                12.,
+                if j == i { BLUE } else { SUB },
+                format!("{:02}", j + 1),
+            );
+            self.hits.push((hit, Action::Goto(j)));
+        }
+        let canvas = Box2(l, 52., mid, h - 52.);
+        self.rect(canvas, 0xdce1e8, 0.);
+        if self.overview {
+            let cw = (mid - 20.) / 4.;
+            let ch = (h - 70.) / 3.;
+            for j in 0..12 {
+                let k = self.grid_start + j;
+                if k >= count {
+                    break;
+                }
+                let ph = (ch - 33.).min((cw - 14.) / 0.684);
+                let pw = ph * 0.684;
+                let x = l + 10. + cw * (j % 4) as f32 + (cw - pw) * 0.5;
+                let y = 63. + ch * (j / 4) as f32;
+                let r = Box2(x, y, pw, ph);
+                self.rect(r.expand(2.), if k == i { BLUE } else { WHITE }, 1.);
+                self.ops.push(Op::Pic(k, true, r, r));
+                self.hits.push((r, Action::Goto(k)));
+                self.text(
+                    x,
+                    y + ph + 5.,
+                    12.,
+                    INK,
+                    format!("{:02}   {}", k + 1, src.page(k).title),
+                );
+            }
+        } else {
+            let aspect = p.width as f32 / p.height as f32;
+            let ph = ((mid - 32.) / aspect).min(h - 84.) * self.zoom;
+            let pw = ph * aspect;
+            let x = l + (mid - pw) * 0.5;
+            let y = 52. + (h - 52. - ph) * 0.5;
+            self.ops.push(Op::Pic(i, false, Box2(x, y, pw, ph), canvas));
+            for (k, f) in p.panels.iter().enumerate() {
+                let [a, b, c, d] = f.rect.map(|v| v as f32);
+                let r = Box2(x + pw * a, y + ph * b, pw * c, ph * d);
+                let x0 = r.0.max(l);
+                let y0 = r.1.max(52.);
+                let rw = (r.0 + r.2).min(right) - x0;
+                let rh = (r.1 + r.3).min(h) - y0;
+                if rw < 2. || rh < 2. {
+                    continue;
+                }
+                self.hits.push((Box2(x0, y0, rw, rh), Action::Panel(k)));
+                if k == self.active && rw > 22. && rh > 22. {
+                    self.rect(Box2(x0, y0, 22., 22.), BLUE, 3.);
+                    self.text(x0 + 7., y0 + 2., 12., WHITE, (k + 1).to_string());
+                }
+            }
+        }
+        let a = right + 18.;
+        self.text(
+            a,
+            72.,
+            12.,
+            BLUE,
+            format!(
+                "P{:02}   /   {}",
+                i + 1,
+                if p.whole { "AI 整页" } else { "逐格" }
+            ),
+        );
+        self.text(a, 97., 18., INK, &p.title);
+        self.rect(Box2(a, 139., 236., 1.), LINE, 0.);
+        self.text(a, 156., 13., SUB, "本页场景");
+        self.wrap(a, 183., &p.scene, 4);
+        self.text(a, 273., 13., SUB, "画格");
+        for k in 0..p.panels.len() {
+            let r = Box2(a + 39. * k as f32, 302., 33., 29.);
+            let on = k == self.active;
+            self.rect(r, if on { BLUE } else { BG }, 5.);
+            self.text(
+                r.0 + 12.,
+                307.,
+                13.,
+                if on { WHITE } else { INK },
+                (k + 1).to_string(),
+            );
+            self.hits.push((r, Action::Panel(k)));
+        }
+        if let Some(f) = p.panels.get(self.active) {
+            self.text(a, 356., 13., SUB, "画面描述");
+            self.wrap(a, 384., &f.prompt, 5);
+            self.text(
+                a,
+                500.,
+                13.,
+                SUB,
+                format!("角色锚点    {}", f.anchors.len()),
+            );
+            for (j, b) in f.anchors.iter().take(2).enumerate() {
+                let y = 532. + j as f32 * 33.;
+                self.rect(Box2(a, y, 234., 28.), BG, 5.);
+                self.text(
+                    a + 9.,
+                    y + 4.,
+                    13.,
+                    INK,
+                    format!("{}     {}", j + 1, b.role.name),
+                )
+            }
+        }
+        if h > 686. {
+            self.rect(Box2(a, h - 87., 236., 1.), LINE, 0.);
+            self.text(
+                a,
+                h - 68.,
+                13.,
+                INK,
+                format!(
+                    "{} × {} px     ·     {} 条文字",
+                    p.width,
+                    p.height,
+                    p.bubbles.len()
+                ),
+            );
+            self.text(a, h - 40., 12., SUB, "← → 翻页      ↑ ↓ 缩放");
+        }
+    }
+}

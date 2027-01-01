@@ -1,0 +1,14 @@
+[workspace]
+[package]
+name="atelier-cpu"
+version="0.1.0"
+edition="2024"
+license="AGPL-3.0-only"
+[dependencies]
+atelier-native-lab={path=".."}
+cpui = {version="=0.5.0"}
+[[bin]]
+name="atelier-cpu"
+path="../src/bin/cpu.rs"
+[profile.release]
+opt-level=2
