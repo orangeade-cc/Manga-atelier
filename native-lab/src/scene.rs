@@ -33,6 +33,8 @@ pub struct View {
     pub rows: usize,
     pub job_states: std::collections::HashMap<String, (&'static str, u32)>,
     pub rail_start: Option<usize>,
+    pub rail_hover: Option<usize>,
+    pub rail_insert: Option<usize>,
     pub rail: f32,
     pub columns: usize,
     pub prefetch: usize,
@@ -90,12 +92,12 @@ impl<T> Cache<T> {
         }
     }
 }
-const INK: u32 = 0x1a2737;
-const SUB: u32 = 0x53647a;
-const BLUE: u32 = 0x1769d5;
-const SOFT: u32 = 0xe5f0ff;
-const BG: u32 = 0xf5f7fa;
-const LINE: u32 = 0xdbe1e9;
+const INK: u32 = 0x222630;
+const SUB: u32 = 0x616b7b;
+const BLUE: u32 = 0x0977ed;
+const SOFT: u32 = 0xe4efff;
+const BG: u32 = 0xf9fafb;
+const LINE: u32 = 0xdfe3e9;
 const WHITE: u32 = 0xffffff;
 impl Default for View {
     fn default() -> Self {
@@ -108,6 +110,8 @@ impl Default for View {
             rows: 5,
             job_states: Default::default(),
             rail_start: None,
+            rail_hover: None,
+            rail_insert: None,
             rail: 158.,
             columns: 4,
             prefetch: 3,
@@ -258,6 +262,11 @@ impl View {
     pub fn layout(&mut self, src: &Source, w: f32, h: f32, backend: &str) {
         self.build(src, w, h, Some(backend))
     }
+    pub fn first_row(&self, count: usize) -> usize {
+        self.rail_start
+            .unwrap_or_else(|| self.index.saturating_sub(self.rows / 2))
+            .min(count.saturating_sub(self.rows))
+    }
     pub fn canvas(&mut self, src: &Source, w: f32, h: f32) {
         self.build(src, w + 272., h, None);
         if self.dark {
@@ -269,7 +278,7 @@ impl View {
                             BG => 0x20232a,
                             LINE => 0x414752,
                             SOFT => 0x203e6c,
-                            0xe7ebf1 => 0x12151a,
+                            0xe5e7ec => 0x12151a,
                             0xeef1f5 => 0x343944,
                             other => other,
                         }
@@ -337,13 +346,13 @@ impl View {
             self.rect(Box2(0., top, l, h - top), BG, 0.);
         }
         let row = (h - 100.) / self.rows as f32;
-        let start = self
-            .rail_start
-            .unwrap_or_else(|| i.saturating_sub(self.rows / 2))
-            .min(count.saturating_sub(self.rows));
+        let start = self.first_row(count);
         for j in start..(start + self.rows).min(count) {
             let y = 94. + row * (j - start) as f32;
             let hit = Box2(8., y, l - 16., row - 4.);
+            if j != i && self.rail_hover == Some(j) {
+                self.rect(hit, 0xeef1f5, 7.);
+            }
             if j == i {
                 self.rect(hit, SOFT, 7.);
                 self.rect(Box2(8., y + 10., 3., row - 24.), BLUE, 1.5)
@@ -433,9 +442,29 @@ impl View {
             }
             self.hits.push((hit, Action::Goto(j)));
         }
+        if backend.is_none() {
+            if count > self.rows {
+                let track = h - top - 10.;
+                let length = (track * self.rows as f32 / count as f32).max(22.);
+                let y = top + 5. + (track - length) * start as f32 / (count - self.rows) as f32;
+                self.rect(
+                    Box2(l - 8., y, 4., length),
+                    if self.dark { 0x555f70 } else { 0xbcc3cc },
+                    2.,
+                );
+            }
+            if let Some(idx) = self.rail_insert
+                && idx >= start
+                && idx <= start + self.rows
+            {
+                let y = (top + row * (idx - start) as f32 - 2.).max(top + 2.);
+                self.rect(Box2(9., y, l - 21., 2.), BLUE, 1.);
+                self.rect(Box2(6., y - 2., 6., 6.), BLUE, 3.);
+            }
+        }
         self.rect(Box2(l - 1., top, 1., h - top), LINE, 0.);
         let canvas = Box2(l, top, mid, h - top);
-        self.rect(canvas, 0xe7ebf1, 0.);
+        self.rect(canvas, 0xe5e7ec, 0.);
         if self.overview {
             let cw = (mid - 20.) / self.columns as f32;
             let ch = (h - top - 18.) / (self.capacity() / self.columns) as f32;

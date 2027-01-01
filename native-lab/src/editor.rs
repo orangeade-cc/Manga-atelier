@@ -248,6 +248,17 @@ impl Editor {
             self.dirty_since = None
         }
     }
+    pub fn can_undo(&self, redo: bool) -> bool {
+        self.history
+            .get(&(self.view.index, self.mask_mode))
+            .is_some_and(|h| {
+                if redo {
+                    !h.future.is_empty()
+                } else {
+                    !h.past.is_empty()
+                }
+            })
+    }
     pub fn undo(&mut self, redo: bool) {
         self.group.clear();
         self.end_drag();

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Dock {
     pub open: bool,
+    pub(super) jump: Option<String>,
     pub images: std::collections::HashMap<String, cpui::Bitmap>,
     followed: Option<(String, String, usize)>,
     split: Option<bool>,

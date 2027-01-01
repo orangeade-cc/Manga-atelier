@@ -6,7 +6,7 @@ pub(super) struct ResultRow {
     label: String,
     info: String,
     seconds: f32,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     thumb: Option<cpui::Bitmap>,
 }
 fn detail(j: &Job) -> String {
@@ -180,8 +180,26 @@ impl Studio {
                     }
                 });
         }
-        if self.log.is_empty() && self.waiting() == 0 {
-            ui.text("暂无生成任务").muted();
+        let empty = match self.queue_filter {
+            1 if self.queue.is_empty() => Some("没有等待中的任务"),
+            2 if done == 0 => Some("暂无已完成任务"),
+            3 if failed == 0 => Some("没有失败任务"),
+            0 if self.log.is_empty() && self.waiting() == 0 => Some("暂无生成任务"),
+            _ => None,
+        };
+        if let Some(label) = empty {
+            ui.column()
+                .w_fill()
+                .items_center()
+                .p(16)
+                .gap(9)
+                .children(|ui| {
+                    ui.text(label).muted();
+                    if self.queue_filter != 0 && ui.button("全部任务").small().outline().clicked()
+                    {
+                        self.queue_filter = 0;
+                    }
+                });
         }
         if let Some((page, id)) = go {
             if let Some((i, p)) = ed

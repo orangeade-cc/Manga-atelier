@@ -726,13 +726,23 @@ impl Studio {
             {
                 self.submit(ed, "manual")
             }
+            let waiting = self.waiting();
+            let failed = self.log.iter().filter(|r| r.error.is_some()).count();
+            let queue_label = if waiting > 0 {
+                format!("队列  {waiting}")
+            } else if failed > 0 {
+                format!("失败  {failed}")
+            } else {
+                "队列".to_owned()
+            };
             if ui
-                .button(format!("队列  {}", self.waiting()))
+                .button(queue_label)
                 .icon(Icon::Checklist)
                 .outline()
                 .large()
                 .clicked()
             {
+                self.queue_filter = if waiting == 0 && failed > 0 { 3 } else { 0 };
                 self.section = Section::Queue
             }
         });

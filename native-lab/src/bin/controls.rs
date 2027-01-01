@@ -78,7 +78,9 @@ pub(super) struct Tools {
     #[cfg(test)]
     pub candidate_point: Option<(f32, f32)>,
 
-    page_drag: Option<usize>,
+    page_drag: Option<(usize, f32)>,
+    scroll_after: Option<std::time::Instant>,
+    rail_grip: Option<f32>,
     pan: Option<(f32, f32)>,
     pub open: Option<PathBuf>,
     size: u16,
@@ -125,6 +127,8 @@ impl Default for Tools {
             candidate_point: None,
 
             page_drag: None,
+            scroll_after: None,
+            rail_grip: None,
             pan: None,
             open: None,
             size: 42,
@@ -535,6 +539,101 @@ impl Tools {
     pub fn brush(&self) -> bool {
         matches!(self.mode, Mode::Draw | Mode::Mask)
     }
+    pub(super) fn page_pointer(&mut self, ed: &mut Editor, ui: &mut Ui<'_>, hover: bool) -> bool {
+        let n = ed.source.book.pages.len();
+        let v = &mut ed.view;
+        v.rail_hover = None;
+        v.rail_insert = None;
+        let Some((x, y)) = ui.pointer().filter(|_| !v.overview) else {
+            self.page_drag = None;
+            self.rail_grip = None;
+            return false;
+        };
+        let h = ui.window_size().1;
+        let over = hover && x >= 0. && x < v.rail - 4. && y >= 94.;
+        let start = v.first_row(n);
+        let max = n.saturating_sub(v.rows);
+        let row = (h - 100.) / v.rows as f32;
+        let target = start + (((y - 94.) / row).floor() as usize).min(v.rows - 1);
+        if over && x >= v.rail - 12. && max > 0 && self.page_drag.is_none() {
+            ui.set_cursor(cpui::CursorIcon::Pointer);
+            if ui.input().pressed {
+                let track = h - 104.;
+                let thumb = (track * v.rows as f32 / n as f32).max(22.);
+                let top = 99. + (track - thumb) * start as f32 / max as f32;
+                self.rail_grip = Some(if (top..=top + thumb).contains(&y) {
+                    y - top
+                } else {
+                    thumb / 2.
+                });
+            }
+        }
+        if let Some(grab) = self.rail_grip {
+            let track = h - 104.;
+            let thumb = (track * v.rows as f32 / n as f32).max(22.);
+            v.rail_start = Some(
+                (((y - 99. - grab) / (track - thumb)).clamp(0., 1.) * max as f32).round() as usize,
+            );
+            if !ui.input().down {
+                self.rail_grip = None;
+            }
+            ui.request_repaint();
+            return true;
+        }
+        if over
+            && target < n
+            && ui.input().pressed
+            && !ed.held()
+            && self.line.is_none()
+            && self.frame_drag.is_none()
+            && self.image_drag.is_none()
+        {
+            self.page_drag = Some((target, y));
+            self.scroll_after = None;
+        }
+        let v = &mut ed.view;
+        if over && target < n {
+            ui.set_cursor(cpui::CursorIcon::Pointer);
+            v.rail_hover = Some(target);
+        }
+        let Some((from, sy)) = self.page_drag else {
+            return false;
+        };
+        let moved = (sy - y).abs() > 5.;
+        let inside = x >= 0. && x < v.rail && y >= 94. && y < h;
+        let insert = (start + ((y - 94.) / row).round() as usize).min(n);
+        if !ui.input().down {
+            self.page_drag = None;
+            if inside && from < n {
+                let to = insert - usize::from(insert > from);
+                if moved && to != from {
+                    ed.move_page(from, to)
+                } else {
+                    ed.navigate(Action::Goto(from))
+                }
+            }
+        } else if moved && inside {
+            v.rail_insert = Some(insert);
+            let direction = if y < 121. {
+                -1
+            } else if y > h - 27. {
+                1
+            } else {
+                0
+            };
+            if direction != 0 {
+                let now = std::time::Instant::now();
+                if self.scroll_after.is_none_or(|t| now >= t) {
+                    v.rail_start = Some(start.saturating_add_signed(direction).min(max));
+                    self.scroll_after = Some(now + Duration::from_millis(190));
+                }
+                ui.request_repaint_after(Duration::from_millis(45));
+            } else {
+                self.scroll_after = None;
+            }
+        }
+        true
+    }
     pub fn pointer(&mut self, ed: &mut Editor, ui: &Ui<'_>, down: bool) -> bool {
         self.cursor = None;
         if ui.input().middle_down
@@ -549,33 +648,6 @@ impl Tools {
             return true;
         } else {
             self.pan = None
-        }
-        if let Some((x, y)) = ui.pointer() {
-            if down
-                && self.page_drag.is_none()
-                && self.line.is_none()
-                && self.frame_drag.is_none()
-                && self.image_drag.is_none()
-                && !ed.held()
-                && let Some(Action::Goto(i)) = ed.action_at(x, y)
-            {
-                self.page_drag = Some(i)
-            }
-            if let Some(i) = self.page_drag {
-                if !down {
-                    self.page_drag = None;
-                    if let Some(Action::Goto(j)) = ed.action_at(x, y) {
-                        if i == j {
-                            ed.navigate(Action::Goto(i))
-                        } else {
-                            ed.move_page(i, j)
-                        }
-                    }
-                }
-                return true;
-            }
-        } else {
-            self.page_drag = None
         }
         if self.mode == Mode::Frames {
             return self.move_frame(ed, ui, down);
@@ -1374,16 +1446,47 @@ fn frames(
         }
     }
     {
-        for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
-            ui.row().gap(4).items_center().children(|ui| {
-                ui.text("画格").muted().w(34);
-                for &k in group {
-                    let b = ui.button(format!("{:02}", k + 1)).w(32).small();
-                    if (if ed.view.active == k { b.primary() } else { b }).clicked() {
+        let total = ed.page().panels.len();
+        let filled = ed
+            .page()
+            .panels
+            .iter()
+            .filter(|p| p.image.is_some())
+            .count();
+        for start in (0..total).step_by(6) {
+            ui.row().w_fill().gap(4).items_center().children(|ui| {
+                ui.text(if start == 0 { "画格" } else { "" }).muted().w(30);
+                for k in start..(start + 6).min(total) {
+                    let panel = &ed.page().panels[k];
+                    let missing = !ed.page().whole && panel.image.is_none();
+                    let button = ui.button(format!("{:02}", k + 1)).w(32).small();
+                    let r = if ed.view.active == k {
+                        button.primary()
+                    } else if missing {
+                        button.outline()
+                    } else {
+                        button
+                    }
+                    .response();
+                    let status = if ed.page().whole {
+                        "整页构图".to_owned()
+                    } else if missing {
+                        "缺图".to_owned()
+                    } else {
+                        format!("{} 张", 1 + panel.candidates.len())
+                    };
+                    let prompt = panel.prompt.chars().take(86).collect::<String>();
+                    ui.tooltip(&r, format!("第 {} 格  ·  {status}\n{prompt}", k + 1));
+                    if r.clicked() {
                         ed.view.active = k;
-
                         studio.role = 0;
                     }
+                }
+                if start == 0 && !ed.page().whole && filled < total && total < 6 {
+                    ui.text("").w_fill();
+                    ui.text(format!("缺 {}", total - filled))
+                        .muted()
+                        .text_size(12);
                 }
             });
         }
@@ -1765,12 +1868,14 @@ pub(super) fn candidates(
         let count = order.len();
         let mut shift = 0.;
         ui.row().w_fill().items_center().gap(5).children(|ui| {
+            let slot = order.iter().position(|k| *k == 0).unwrap_or_default() + 1;
             ui.text(format!(
-                "{}候选  {count}",
+                "{}候选",
                 if ed.page().whole { "整页" } else { "本格" }
             ))
             .font_semibold()
             .w_fill();
+            ui.text(format!("{slot} / {count}")).text_size(12).muted();
             if mini(ui, "向左滚动", Icon::ChevronLeft, tools.first == 0) {
                 shift = -step * 2.;
             }
@@ -1811,14 +1916,15 @@ pub(super) fn candidates(
                         }
                         tools.thumbs.insert(key.clone(), img);
                     }
-                    let neutral = Color::hex(if ed.view.dark { 0x343944 } else { 0xe2e6ec });
+                    let neutral = Color::hex(if ed.view.dark { 0x343944 } else { 0xeff1f5 });
                     let (_, response) = ui
                         .column()
                         .w(tw)
                         .h(th)
+                        .rounded_md()
                         .p(2)
                         .bg(if k == 0 {
-                            Color::hex(0x1468dc)
+                            Color::hex(0x0977ed)
                         } else {
                             neutral
                         })
@@ -1877,6 +1983,9 @@ pub(super) fn candidates(
                             }
                         }
                     });
+                    if response.hovered() {
+                        ui.set_cursor(cpui::CursorIcon::Pointer);
+                    }
                     if response.clicked() && k > 0 {
                         ed.choose(k - 1)
                     }

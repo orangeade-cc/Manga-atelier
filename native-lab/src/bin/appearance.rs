@@ -5,15 +5,15 @@ pub(super) fn palette(dark: bool) -> Theme {
     let base = if dark { Theme::dark() } else { Theme::light() };
     let pair = |light, night| Color::hex(if dark { night } else { light });
     Theme {
-        background: pair(0xf6f8fc, 0x20252f),
-        surface: pair(0xffffff, 0x282f3a),
-        foreground: pair(0x1c2a41, 0xebeff8),
-        muted_foreground: pair(0x5e7089, 0xa5b4cb),
-        muted: pair(0xe9eef6, 0x161c26),
-        border: pair(0xdde4ef, 0x353e4c),
-        border_strong: pair(0xcbd5e3, 0x48566b),
-        secondary: pair(0xe9eff7, 0x353f50),
-        secondary_foreground: pair(0x354b67, 0xe0eafb),
+        background: pair(0xf6f7f9, 0x1d2027),
+        surface: pair(0xffffff, 0x272b34),
+        foreground: pair(0x222630, 0xebeff8),
+        muted_foreground: pair(0x606978, 0xa5b4cb),
+        muted: pair(0xe9ebef, 0x161c26),
+        border: pair(0xe1e4ea, 0x353e4c),
+        border_strong: pair(0xc8ced8, 0x48566b),
+        secondary: pair(0xeff1f5, 0x333944),
+        secondary_foreground: pair(0x384252, 0xe0eafb),
         font_size: 14.,
         font_size_sm: 13.,
         font_size_heading: 16.,
@@ -22,7 +22,7 @@ pub(super) fn palette(dark: bool) -> Theme {
         radius: 8.,
         control_height_sm: 27.,
         control_height: 33.,
-        ..base.with_accent(pair(0x056ed5, 0x1267be))
+        ..base.with_accent(pair(0x0977ed, 0x1267be))
     }
 }
 pub(super) fn theme(ui: &mut Ui<'_>, prefs: &studio::Preferences) -> bool {
@@ -154,6 +154,12 @@ impl Window {
                     );
                 }
                 ui.text("").w_fill();
+                if mini(ui, "命令面板  Ctrl+Shift+P", Icon::Search, false) {
+                    self.action_index = 0;
+                    self.studio.search.clear();
+                    ui.clear_focus();
+                    ui.open_dialog("palette");
+                }
                 if tool(ui, "素材", Icon::Image) {
                     self.gallery.project();
                     ui.request_repaint()
@@ -189,6 +195,7 @@ impl Window {
                 let i = ed.view.index;
                 let n = ed.source.book.pages.len();
                 if ed.view.overview {
+                    self.dock.jump = None;
                     let first = ed.view.grid_start;
                     let last = (first + ed.view.capacity()).min(n);
                     if mini(ui, "上一组", Icon::ChevronLeft, first == 0) {
@@ -224,16 +231,44 @@ impl Window {
                 if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {
                     ed.navigate(Action::Move(-1))
                 }
-                ui.text(format!("{:02}  /  {n}", i + 1)).font_semibold();
+                let jump = &mut self.dock.jump;
+                let was_focused = jump.is_some();
+                let mut value = jump.take().unwrap_or_else(|| format!("{:02}", i + 1));
+                let field = ui
+                    .text_input(&mut value)
+                    .small()
+                    .w(if n > 999 { 62 } else { 50 })
+                    .response();
+                ui.tooltip(&field, "输入页码，回车跳转");
+                if field.focused() && !was_focused {
+                    ui.select_text(&field, 0..value.len());
+                }
+                if was_focused && ui.take_key(Key::Escape) {
+                    ui.clear_focus();
+                } else if field.submitted() || (was_focused && field.lost_focus()) {
+                    if let Ok(page) = value.trim().parse::<usize>()
+                        && (1..=n).contains(&page)
+                        && page != i + 1
+                    {
+                        ed.navigate(Action::Goto(page - 1));
+                    }
+                    if field.submitted() {
+                        ui.clear_focus();
+                    }
+                    ui.request_repaint();
+                } else if field.focused() {
+                    *jump = Some(value);
+                }
+                ui.text(format!("/ {n}")).muted();
                 if mini(ui, "下一页", Icon::ChevronRight, i + 1 == n) {
                     ed.navigate(Action::Move(1))
                 }
-                if width > 760. {
+                if width > 775. {
                     ui.text(
                         ed.page()
                             .title
                             .chars()
-                            .take(((width - 630.) / 16.) as usize)
+                            .take(((width - 688.) / 16.) as usize)
                             .collect::<String>(),
                     )
                     .font_semibold();
@@ -243,23 +278,32 @@ impl Window {
                     (false, Icon::Undo, "撤销  Ctrl+Z"),
                     (true, Icon::Redo, "重做  Ctrl+Y"),
                 ] {
-                    if mini(ui, label, icon, false) {
+                    if mini(ui, label, icon, !ed.can_undo(redo)) {
                         ed.undo(redo);
                         self.field_epoch += 1
                     }
                 }
-                if tool(ui, "图层", Icon::Layers) {
+                let layers = ui.button("图层").small().icon(Icon::Layers).icon_size(16);
+                if (if self.dock.open {
+                    layers.primary()
+                } else {
+                    layers.ghost()
+                })
+                .clicked()
+                {
                     self.dock.open = !self.dock.open
                 }
                 if mini(ui, "缩小", Icon::Minus, false) {
                     ed.navigate(Action::Zoom(0.85))
                 }
-                if ui
+                let zoom = ui
                     .button(format!("{:.0}%", ed.view.zoom * 100.))
                     .ghost()
                     .small()
-                    .clicked()
-                {
+                    .w(60)
+                    .response();
+                ui.tooltip(&zoom, "恢复适屏  Ctrl+0");
+                if zoom.clicked() {
                     ed.navigate(Action::Fit)
                 }
                 if mini(ui, "放大", Icon::Plus, false) {
@@ -285,6 +329,7 @@ impl Window {
         ui.row()
             .w_fill()
             .h(42)
+            .px(9)
             .items_center()
             .bg(bg)
             .children(|ui| {
@@ -307,10 +352,11 @@ impl Window {
                         2
                     };
                     let old = tab;
-                    ui.tabs(&mut tab, &[(0, "画风设定"), (1, "分镜生图"), (2, "编辑")])
-                        .line()
-                        .icons(&[Icon::Palette, Icon::Film, Icon::PenTool])
-                        .tab_min_w((side - 10.) / 3.);
+                    ui.segmented(&mut tab).w_fill().children(|g| {
+                        g.item(0, "画风设定").icon(Icon::Palette);
+                        g.item(1, "分镜生图").icon(Icon::Film);
+                        g.item(2, "编辑").icon(Icon::PenTool);
+                    });
                     if tab != old {
                         if tab == 0 {
                             self.studio.section = Section::Styles

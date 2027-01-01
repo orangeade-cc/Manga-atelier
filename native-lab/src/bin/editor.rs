@@ -791,7 +791,7 @@ impl App for Window {
         let save = ui.shortcut_pressed(Shortcut::command('s'));
         let editing = self.inline.is_some();
         self.type_events(ui);
-        if !settings_open && !editing && ui.key_pressed(Key::Escape) {
+        if !settings_open && !editing && self.dock.jump.is_none() && ui.key_pressed(Key::Escape) {
             self.studio.section = Section::Main;
             self.ed.selected = None;
             self.input = false;
@@ -827,7 +827,7 @@ impl App for Window {
             if ui.key_pressed(Key::PageUp) || ui.key_pressed(Key::Left) || ui.key_pressed(Key::Up) {
                 self.ed.navigate(Action::Move(-1));
             }
-        } else if !settings_open && !self.input && !editing {
+        } else if !settings_open && !self.input && self.dock.jump.is_none() && !editing {
             self.bound_action(ui);
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
                 self.copy_picture(ui);
@@ -982,11 +982,7 @@ impl App for Window {
                     {
                         let v = &mut self.ed.view;
                         let n = self.ed.source.book.pages.len();
-                        let start = v.rail_start.unwrap_or_else(|| {
-                            v.index
-                                .saturating_sub(v.rows / 2)
-                                .min(n.saturating_sub(v.rows))
-                        });
+                        let start = v.first_row(n);
                         v.rail_start = Some(
                             start
                                 .saturating_add_signed(if ui.input().scroll > 0. { 1 } else { -1 })
@@ -1010,6 +1006,9 @@ impl App for Window {
                         {
                             self.studio.toggle_page(self.ed.source.page(i));
                         }
+                        return;
+                    }
+                    if !settings_open && self.tools.page_pointer(&mut self.ed, ui, hit.hovered()) {
                         return;
                     }
                     self.context(ui, &hit);
@@ -1306,9 +1305,9 @@ impl App for Window {
                             let dot = Color::hex(if self.ed.view.dark {
                                 0x252c37
                             } else {
-                                0xcbd4e2
+                                0xcdd1d9
                             });
-                            for x in (170..(b.0 + b.2) as i32).step_by(22) {
+                            for x in ((b.0 as i32 + 11)..(b.0 + b.2) as i32).step_by(22) {
                                 for y in (106..(b.1 + b.3) as i32).step_by(22) {
                                     f.rounded(Rect::new(x as f32, y as f32, 1.5, 1.5), 0.75, dot)
                                 }
@@ -1532,7 +1531,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 14")
+    let options = Options::new("Manga Atelier  /  CPUI · 15")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -2252,6 +2251,46 @@ mod tests {
                     assert_eq!(app.ed.view.pan, (32., 55.));
                     app.ed.navigate(Action::Fit);
                     app.test_browser(&mut desk, &mut wide);
+                    let previous = app.ed.view.index;
+                    for (down, pressed, released) in [
+                        (false, false, false),
+                        (true, true, false),
+                        (false, false, true),
+                    ] {
+                        desk.input.pointer = Some((63., 73.));
+                        desk.input.down = down;
+                        desk.input.pressed = pressed;
+                        desk.input.released = released;
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    assert!(app.dock.jump.is_some());
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.text.push_str("38");
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.push_key(Key::Enter);
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.view.index, 37, "page field should navigate on Enter");
+                    app.ed.navigate(Action::Goto(previous));
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    let rail = app.ed.view.rail;
+                    for (y, down, pressed) in [
+                        (116., true, true),
+                        (890., true, false),
+                        (890., false, false),
+                    ] {
+                        desk.input.pointer = Some((rail - 7., y));
+                        desk.input.down = down;
+                        desk.input.pressed = pressed;
+                        desk.input.released = !down;
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    assert_eq!(app.ed.view.first_row(60), 60 - app.ed.view.rows);
+                    assert_eq!(app.ed.view.index, previous);
+                    app.ed.view.rail_start = None;
+                    desk.input.pointer = None;
+                    desk.frame(&mut wide, &mut app);
                     let mut saved = app.ed.page().artist.clone().unwrap();
                     for (title, file) in [
                         ("雪国 · 朱红", "snow.png"),
