@@ -17,7 +17,15 @@ pub struct Hints {
     result: Matches,
 }
 impl Hints {
-    pub fn show(&mut self, ui: &mut Ui<'_>, text: &mut String, online: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        text: &mut String,
+        prefs: &studio::Preferences,
+        model: &str,
+        focused: bool,
+    ) {
+        let online = prefs.translate;
         if self.text != *text {
             self.at = Some(Instant::now());
             self.text = text.clone();
@@ -53,12 +61,15 @@ impl Hints {
                 .trim()
                 .to_lowercase();
             self.at = None;
+            let remote = focused && prefs.online_tags && query.chars().count() >= 2;
+            let route = prefs.route.clone();
+            let model = model.to_owned();
             let (tx, rx) = channel();
             self.pending = Some(rx);
             std::thread::spawn(move || {
                 let mut glosses = tags::lookup(terms.clone());
-                let suggestions = if query.chars().count() >= 2 {
-                    tags::suggest(query, None)
+                let mut suggestions: Vec<String> = if query.chars().count() >= 2 {
+                    tags::suggest(query.clone(), None)
                         .into_iter()
                         .take(4)
                         .map(|t| t.0.to_owned())
@@ -66,6 +77,17 @@ impl Hints {
                 } else {
                     vec![]
                 };
+                if remote
+                    && let Ok(rt) = manga_nai::runtime()
+                    && let Ok(mut names) =
+                        rt.block_on(manga_nai::suggest_nai(route, String::new(), model, query))
+                {
+                    names.extend(suggestions);
+                    let mut seen = std::collections::HashSet::new();
+                    names.retain(|n| seen.insert(n.clone()));
+                    names.truncate(5);
+                    suggestions = names;
+                }
                 if online {
                     let missing: Vec<_> = terms
                         .iter()

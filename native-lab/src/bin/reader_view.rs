@@ -40,7 +40,10 @@ fn scan(dir: &Path, out: &mut Vec<PathBuf>) {
                 if !p.ends_with(".atelier-backups") && !p.join("project.manga").exists() {
                     scan(&p, out)
                 }
-            } else if matches!(photo::ext(&p).as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            } else if matches!(
+                photo::ext(&p).as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "svg"
+            ) {
                 out.push(p)
             }
         }
@@ -337,6 +340,7 @@ impl Reader {
                         .button(format!("保存全部修改…  {}", self.dirty.len()))
                         .disabled(self.clean())
                         .clicked()
+                        || ui.shortcut_pressed(Shortcut::command('s').shift())
                     {
                         ui.show_file_dialog("all", cpui::FileDialog::open_folder())
                     }

@@ -338,14 +338,24 @@ impl Source {
                         "黑体" | "SimHei" => "simhei.ttf",
                         "楷体" | "KaiTi" => "simkai.ttf",
                         "Arial" => "arial.ttf",
-                        _ => "",
+                        _ => {
+                            if family != "微软雅黑" && family != "Microsoft YaHei" {
+                                family
+                            } else {
+                                ""
+                            }
+                        }
                     };
                     if !file.is_empty() && other.as_ref().is_none_or(|(n, _)| n != file) {
-                        let path = std::path::PathBuf::from(
-                            std::env::var_os("WINDIR").unwrap_or_default(),
-                        )
-                        .join("Fonts")
-                        .join(file);
+                        let path = if family == file
+                            && !matches!(family, "Arial" | "SimHei" | "SimSun" | "KaiTi")
+                        {
+                            crate::media::font_path(family).unwrap_or_default()
+                        } else {
+                            std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+                                .join("Fonts")
+                                .join(file)
+                        };
                         *other = std::fs::read(path)
                             .ok()
                             .and_then(|b| ab_glyph::FontVec::try_from_vec(b).ok())

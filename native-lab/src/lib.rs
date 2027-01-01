@@ -278,7 +278,8 @@ pub fn thumbnail(dir: &Path, name: &str, crop: Option<[f64; 4]>) -> Option<RgbaI
 mod art;
 pub use art::{guide, reference};
 
-pub use image::image_dimensions;
+pub mod media;
+pub use media::dimensions as image_dimensions;
 pub mod shapes;
 
 pub fn original_png(dir: &Path, name: &str) -> Option<Vec<u8>> {

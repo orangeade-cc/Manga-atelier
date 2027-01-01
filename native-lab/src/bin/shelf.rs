@@ -9,6 +9,7 @@ struct Cover {
 #[derive(Default)]
 pub struct Shelf {
     window: Option<Window>,
+    gallery: gallery::Gallery,
     reader: Option<Reader>,
     prefs: studio::Preferences,
     covers: std::collections::HashMap<PathBuf, Cover>,
@@ -68,6 +69,7 @@ impl Shelf {
         }
         match Window::new(&path) {
             Ok(mut win) => {
+                win.tools.mode = super::Mode::Frames;
                 if path != self.example {
                     win.ed.navigate(Action::Goto(0))
                 }
@@ -114,9 +116,8 @@ impl Shelf {
         cover
     }
     fn home(&mut self, ui: &mut Ui<'_>) {
-        if ui.theme().is_dark() {
-            ui.set_theme(cpui::Theme::light())
-        }
+        super::appearance::theme(ui, self.prefs.dark);
+        let rail = ui.theme().muted;
         let cols = ((ui.window_size().0 - 264.) / 174.).floor().max(1.) as usize;
         let mut next = None;
         ui.row().fill().gap(0).children(|ui| {
@@ -125,24 +126,55 @@ impl Shelf {
                 .h_fill()
                 .gap(12)
                 .p(20)
-                .bg(Color::hex(0xe9edf4))
+                .bg(rail)
                 .children(|ui| {
                     ui.heading("Manga Atelier");
                     for (i, title) in ["工程书架", "本地图片", "收藏画风"].iter().enumerate()
                     {
-                        let b = ui.button(*title).w_fill();
-                        if (if i == self.tab { b.primary() } else { b }).clicked() {
+                        let b = ui
+                            .button(*title)
+                            .icon([Icon::Home, Icon::Folders, Icon::Palette][i])
+                            .w_fill();
+                        if (if i == self.tab {
+                            b.primary()
+                        } else {
+                            b.ghost()
+                        })
+                        .clicked()
+                        {
                             self.tab = i;
                             self.create = false
                         }
                     }
-                    if ui.button("打开工程…").w_fill().clicked() {
+                    if ui
+                        .button("个人素材")
+                        .icon(Icon::Image)
+                        .ghost()
+                        .w_fill()
+                        .clicked()
+                    {
+                        self.gallery.personal();
+                        ui.request_repaint()
+                    }
+                    if ui
+                        .button("打开工程…")
+                        .icon(Icon::FolderOpen)
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
                         ui.show_file_dialog(
                             "open",
                             cpui::FileDialog::open_file().filter("漫画工程", &["manga"]),
                         )
                     }
-                    if ui.button("＋ 新建工程").w_fill().clicked() {
+                    if ui
+                        .button("新建工程")
+                        .icon(Icon::Plus)
+                        .outline()
+                        .w_fill()
+                        .clicked()
+                    {
                         self.create = true;
                         self.tab = 0
                     }
@@ -290,6 +322,13 @@ impl Shelf {
 }
 impl App for Shelf {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.gallery.open {
+            self.gallery.ui(ui, None);
+            if !self.gallery.open {
+                ui.request_repaint()
+            }
+            return;
+        }
         if let Some(reader) = &mut self.reader {
             reader.ui(ui);
             if let Some(i) = reader.exit {

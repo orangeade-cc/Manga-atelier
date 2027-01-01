@@ -95,6 +95,9 @@ pub(crate) fn decode(dir: &Path, name: &str) -> Option<Pixmap> {
     if file.parent() != Some(dir) {
         return None;
     }
+    if crate::media::is_svg(&file) {
+        return crate::media::raster(&file);
+    }
     let mut reader = image::ImageReader::open(file)
         .ok()?
         .with_guessed_format()

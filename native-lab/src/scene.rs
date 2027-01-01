@@ -252,7 +252,7 @@ impl View {
                             BG => 0x20232a,
                             LINE => 0x414752,
                             SOFT => 0x203e6c,
-                            0xdce1e8 => 0x12151a,
+                            0xe7ebf1 => 0x12151a,
                             0xeef1f5 => 0x343944,
                             other => other,
                         }
@@ -281,54 +281,69 @@ impl View {
         let right = w - 272.;
         let mid = right - l;
         self.rect(Box2(0., 0., w, h), WHITE, 0.);
-        self.rect(Box2(0., 0., 5., 52.), BLUE, 0.);
-        self.text(18., 14., 17., INK, "Manga Atelier");
-        self.text(169., 17., 13., SUB, &src.book.title);
-        self.button(right - 336., 39., "‹", Action::Move(-1), false);
-        self.button(right - 293., 38., "›", Action::Move(1), false);
-        self.button(right - 240., 34., "−", Action::Zoom(0.85), false);
-        self.button(
-            right - 202.,
-            63.,
-            &format!("{:.0}%", self.zoom * 100.),
-            Action::Fit,
-            false,
-        );
-        self.button(right - 135., 34., "+", Action::Zoom(1. / 0.85), false);
-        self.button(right - 86., 66., "总览", Action::Grid, self.overview);
-        if let Some(backend) = backend {
+        let top = if backend.is_none() { 94. } else { 52. };
+        if backend.is_some() {
+            self.rect(Box2(0., 0., 5., 52.), BLUE, 0.);
+            self.text(18., 14., 17., INK, "Manga Atelier");
+            self.text(169., 17., 13., SUB, &src.book.title);
+            self.button(right - 336., 39., "‹", Action::Move(-1), false);
+            self.button(right - 293., 38., "›", Action::Move(1), false);
+            self.button(right - 240., 34., "−", Action::Zoom(0.85), false);
+            self.button(
+                right - 202.,
+                63.,
+                &format!("{:.0}%", self.zoom * 100.),
+                Action::Fit,
+                false,
+            );
+            self.button(right - 135., 34., "+", Action::Zoom(1. / 0.85), false);
+            self.button(right - 86., 66., "总览", Action::Grid, self.overview);
+            if let Some(backend) = backend {
+                self.text(
+                    right + 18.,
+                    17.,
+                    13.,
+                    SUB,
+                    format!("原生预览   /   {backend}"),
+                );
+            }
+            self.rect(Box2(0., 51., w, 1.), LINE, 0.);
+            self.rect(Box2(0., 52., l, h - 52.), BG, 0.);
             self.text(
-                right + 18.,
-                17.,
+                18.,
+                66.,
                 13.,
                 SUB,
-                format!("原生预览   /   {backend}"),
+                format!("页面     {:02}  /  {count}", i + 1),
             );
+        } else {
+            self.rect(Box2(0., top, l, h - top), BG, 0.);
         }
-        self.rect(Box2(0., 51., w, 1.), LINE, 0.);
-        self.rect(Box2(0., 52., l, h - 52.), BG, 0.);
-        self.text(
-            18.,
-            66.,
-            13.,
-            SUB,
-            format!("页面     {:02}  /  {count}", i + 1),
-        );
-        let row = ((h - 100.) / 5.).min(165.);
+        let row = ((h - 100.) / 5.).min(180.);
         let start = i.saturating_sub(2).min(count.saturating_sub(5));
         for j in start..(start + 5).min(count) {
             let y = 94. + row * (j - start) as f32;
             let hit = Box2(8., y, l - 16., row - 4.);
             if j == i {
-                self.rect(hit, SOFT, 7.)
+                self.rect(hit, SOFT, 7.);
+                self.rect(Box2(8., y + 10., 3., row - 24.), BLUE, 1.5)
             }
             let nh = (row - 20.).max(16.);
             let page = src.page(j);
             let ratio = page.width as f32 / page.height as f32;
             let nw = (nh * ratio).min(l - 64.);
             let nh = nw / ratio;
-            let rect = Box2(50., y + 8., nw, nh);
-            self.rect(rect.expand(1.), if j == i { BLUE } else { LINE }, 1.);
+            let rect = Box2(
+                44. + (l - 52. - nw) * 0.5,
+                y + (row - 4. - nh) * 0.5,
+                nw,
+                nh,
+            );
+            self.rect(
+                rect.expand(if j == i { 2. } else { 1. }),
+                if j == i { BLUE } else { LINE },
+                1.,
+            );
             self.ops.push(Op::Pic(j, true, rect, rect));
             self.text(
                 18.,
@@ -351,11 +366,12 @@ impl View {
             }
             self.hits.push((hit, Action::Goto(j)));
         }
-        let canvas = Box2(l, 52., mid, h - 52.);
-        self.rect(canvas, 0xdce1e8, 0.);
+        self.rect(Box2(l - 1., top, 1., h - top), LINE, 0.);
+        let canvas = Box2(l, top, mid, h - top);
+        self.rect(canvas, 0xe7ebf1, 0.);
         if self.overview {
             let cw = (mid - 20.) / 4.;
-            let ch = (h - 70.) / 3.;
+            let ch = (h - top - 18.) / 3.;
             for j in 0..12 {
                 let k = self.grid_start + j;
                 if k >= count {
@@ -365,7 +381,7 @@ impl View {
                 let ph = (ch - 33.).min((cw - 14.) / ratio);
                 let pw = ph * ratio;
                 let x = l + 10. + cw * (j % 4) as f32 + (cw - pw) * 0.5;
-                let y = 63. + ch * (j / 4) as f32;
+                let y = top + 11. + ch * (j / 4) as f32;
                 let r = Box2(x, y, pw, ph);
                 self.rect(r.expand(2.), if k == i { BLUE } else { WHITE }, 1.);
                 self.ops.push(Op::Pic(k, true, r, r));
@@ -380,19 +396,19 @@ impl View {
             }
         } else {
             let aspect = p.width as f32 / p.height as f32;
-            let ph = ((mid - 32.) / aspect).min(h - 84.) * self.zoom;
+            let ph = ((mid - 32.) / aspect).min(h - top - 32.) * self.zoom;
             let pw = ph * aspect;
             let mx = ((pw - mid) * 0.5 + 16.).max(0.);
-            let my = ((ph - h + 52.) * 0.5 + 16.).max(0.);
+            let my = ((ph - h + top) * 0.5 + 16.).max(0.);
             self.pan = (self.pan.0.clamp(-mx, mx), self.pan.1.clamp(-my, my));
             let x = l + (mid - pw) * 0.5 + self.pan.0;
-            let y = 52. + (h - 52. - ph) * 0.5 + self.pan.1;
+            let y = top + (h - top - ph) * 0.5 + self.pan.1;
             self.ops.push(Op::Pic(i, false, Box2(x, y, pw, ph), canvas));
             for (k, f) in p.panels.iter().enumerate() {
                 let [a, b, c, d] = f.rect.map(|v| v as f32);
                 let r = Box2(x + pw * a, y + ph * b, pw * c, ph * d);
                 let x0 = r.0.max(l);
-                let y0 = r.1.max(52.);
+                let y0 = r.1.max(top);
                 let rw = (r.0 + r.2).min(right) - x0;
                 let rh = (r.1 + r.3).min(h) - y0;
                 if rw < 2. || rh < 2. {

@@ -376,31 +376,7 @@ fn font_families() -> Vec<String> {
 
 #[tauri::command]
 async fn download_font(id: String) -> Response<tauri::ipc::Response> {
-    let file = match id.as_str() {
-        "mashanzheng" => "mashanzheng/MaShanZheng-Regular.ttf",
-        "zcoolkuaile" => "zcoolkuaile/ZCOOLKuaiLe-Regular.ttf",
-        "longcang" => "longcang/LongCang-Regular.ttf",
-        _ => return Err("未知字体".into()),
-    };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(err)?;
-    let mut response = client
-        .get(format!(
-            "https://raw.githubusercontent.com/google/fonts/main/ofl/{file}"
-        ))
-        .send()
+    manga_nai::download_font(id)
         .await
-        .map_err(err)?
-        .error_for_status()
-        .map_err(err)?;
-    let mut data = Vec::new();
-    while let Some(part) = response.chunk().await.map_err(err)? {
-        if data.len() + part.len() > 32 * 1024 * 1024 {
-            return Err("字体文件过大".into());
-        }
-        data.extend_from_slice(&part);
-    }
-    Ok(tauri::ipc::Response::new(data))
+        .map(tauri::ipc::Response::new)
 }

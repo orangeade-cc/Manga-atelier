@@ -333,3 +333,33 @@ fn suggestions_preserve_order() {
     let data = serde_json::json!({"tags":[{"tag":"red_scarf","count":30},"snow",{"tag":""},{}]});
     assert_eq!(tag_names(&data), ["red scarf", "snow"]);
 }
+
+pub async fn download_font(id: String) -> Response<Vec<u8>> {
+    let file = match id.as_str() {
+        "mashanzheng" => "mashanzheng/MaShanZheng-Regular.ttf",
+        "zcoolkuaile" => "zcoolkuaile/ZCOOLKuaiLe-Regular.ttf",
+        "longcang" => "longcang/LongCang-Regular.ttf",
+        _ => return Err("未知字体".into()),
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut response = client
+        .get(format!(
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/{file}"
+        ))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(|e| e.to_string())? {
+        if data.len() + part.len() > 32 * 1024 * 1024 {
+            return Err("字体文件过大".into());
+        }
+        data.extend_from_slice(&part);
+    }
+    Ok(data)
+}

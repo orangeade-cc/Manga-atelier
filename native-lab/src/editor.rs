@@ -62,7 +62,12 @@ impl Step {
         }
     }
 }
+enum TransformDrag {
+    Scale(f32),
+    Rotate(f32),
+}
 struct Drag {
+    transform: Option<TransformDrag>,
     before: Page,
     tail: bool,
     dx: f32,
@@ -358,6 +363,28 @@ impl Editor {
             )),
         ))
     }
+    pub fn transform_points(&self) -> Option<[(f32, f32); 5]> {
+        let b = self.page().bubbles.get(self.selected?)?;
+        let (rect, _) = self.handles()?;
+        let (cx, cy) = (rect.0 + rect.2 / 2., rect.1 + rect.3 / 2.);
+        let (rx, ry) = (rect.2 / 2. + 2., rect.3 / 2. + 2.);
+        let angle = b
+            .style
+            .as_ref()
+            .map_or(0., |s| s.rotation as f32)
+            .to_radians();
+        let (sin, cos) = angle.sin_cos();
+        Some(
+            [
+                (-rx, -ry),
+                (rx, -ry),
+                (rx, ry),
+                (-rx, ry),
+                (rx + 13., -ry - 13.),
+            ]
+            .map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos)),
+        )
+    }
     pub fn grab(&mut self, x: f32, y: f32) -> bool {
         let Some((paper, clip)) = self.view.paper() else {
             return false;
@@ -369,7 +396,21 @@ impl Editor {
             .handles()
             .and_then(|(_, t)| t)
             .is_some_and(|(a, b)| (x - a).hypot(y - b) <= 12.);
-        if !tail {
+        let transform = if !tail
+            && let Some(points) = self.transform_points()
+            && let Some(k) = points.iter().position(|(u, v)| (x - u).hypot(y - v) < 8.)
+            && let Some((r, _)) = self.handles()
+        {
+            let (u, v) = (x - r.0 - r.2 / 2., y - r.1 - r.3 / 2.);
+            if k == 4 {
+                Some(TransformDrag::Rotate(v.atan2(u)))
+            } else {
+                Some(TransformDrag::Scale(u.hypot(v).max(1.)))
+            }
+        } else {
+            None
+        };
+        if !tail && transform.is_none() {
             self.selected = self
                 .page()
                 .bubbles
@@ -384,7 +425,15 @@ impl Editor {
                     let k = paper.2 / self.page().width as f32;
                     let dx = x - paper.0 - paper.2 * b.center[0] as f32;
                     let dy = y - paper.1 - paper.3 * b.center[1] as f32;
-                    (dx.abs() <= l.rx * k && dy.abs() <= l.ry * k).then_some(id)
+                    let (sin, cos) = b
+                        .style
+                        .as_ref()
+                        .map_or(0., |s| s.rotation as f32)
+                        .to_radians()
+                        .sin_cos();
+                    ((dx * cos + dy * sin).abs() <= l.rx * k
+                        && (dy * cos - dx * sin).abs() <= l.ry * k)
+                        .then_some(id)
                 });
         }
         let Some(id) = self.selected else {
@@ -398,6 +447,7 @@ impl Editor {
         self.typing = None;
         self.drag = Some(Drag {
             before: self.page().clone(),
+            transform,
             tail,
             dx: x - paper.0 - paper.2 * target[0] as f32,
             dy: y - paper.1 - paper.3 * target[1] as f32,
@@ -412,6 +462,38 @@ impl Editor {
         };
         let i = self.view.index;
         let b = &mut self.source.book.pages[i].bubbles[id];
+        if let Some(op) = &drag.transform {
+            let (u, v) = (
+                x - paper.0 - paper.2 * b.center[0] as f32,
+                y - paper.1 - paper.3 * b.center[1] as f32,
+            );
+            let original = drag.before.bubbles[id]
+                .style
+                .clone()
+                .unwrap_or_else(default_style);
+            let mut next = original.clone();
+            match op {
+                TransformDrag::Rotate(start) => {
+                    let degrees =
+                        (original.rotation as f32 + (v.atan2(u) - start).to_degrees() + 180.)
+                            .rem_euclid(360.)
+                            - 180.;
+                    next.rotation = degrees.round() as i16
+                }
+                TransformDrag::Scale(radius) => {
+                    next.size = ((original.size as f32 * u.hypot(v) / radius).round() as u16)
+                        .clamp(6, if b.sticker.is_some() { 16384 } else { 512 })
+                }
+            }
+            if next != b.style.clone().unwrap_or_else(default_style) {
+                self.original
+                    .entry(i)
+                    .or_insert_with(|| drag.before.clone());
+                b.style = Some(next);
+                self.touch()
+            }
+            return;
+        }
         let slot = if drag.tail {
             &mut b.tail
         } else {
@@ -461,11 +543,37 @@ impl Editor {
             }
         })
     }
+    pub fn import_many(&mut self, files: &[std::path::PathBuf]) -> Result<(), String> {
+        if self.panel().is_none() {
+            return Err("请先选择画格".into());
+        }
+        let mut takes = vec![];
+        for file in files {
+            let bytes = crate::media::image_data(file)?;
+            let image = manga_core::import_image(&self.root, &bytes).map_err(|e| e.to_string())?;
+            takes.push(Take {
+                image,
+                crop: None,
+                generation: None,
+                framing: None,
+            });
+        }
+        self.frame_edit(|f| {
+            let mut iter = takes.into_iter();
+            if f.image.is_none()
+                && let Some(t) = iter.next()
+            {
+                adopt(f, t)
+            }
+            f.candidates.splice(0..0, iter);
+        });
+        Ok(())
+    }
     pub fn import(&mut self, file: &Path) -> Result<(), String> {
         if self.panel().is_none() {
             return Err("请先选择画格".into());
         }
-        let data = std::fs::read(file).map_err(|e| e.to_string())?;
+        let data = crate::media::image_data(file)?;
         self.import_bytes(&data)
     }
     pub fn import_bytes(&mut self, data: &[u8]) -> Result<(), String> {
@@ -486,6 +594,9 @@ impl Editor {
         });
         Ok(())
     }
+    pub fn use_take(&mut self, take: Take) {
+        self.frame_edit(|f| adopt(f, take))
+    }
     pub fn choose(&mut self, n: usize) {
         self.frame_edit(|f| {
             if n < f.candidates.len() {
@@ -495,8 +606,9 @@ impl Editor {
         })
     }
     pub fn sticker(&mut self, path: &Path) -> Result<(), String> {
-        let size = image::image_dimensions(path).map_err(|e| e.to_string())?;
-        self.sticker_bytes(&std::fs::read(path).map_err(|e| e.to_string())?, size)
+        let data = crate::media::image_data(path)?;
+        let size = crate::media::dimensions(path)?;
+        self.sticker_bytes(&data, size)
     }
     pub fn sticker_bytes(&mut self, data: &[u8], (w, h): (u32, u32)) -> Result<(), String> {
         let ratio = w as f64 / h as f64;

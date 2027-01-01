@@ -314,6 +314,9 @@ pub fn save_local(
             &png,
         );
     }
+    if crate::media::is_svg(path) {
+        return Err("SVG 请用保存全部修改另存 PNG".into());
+    }
     let bytes = if photo::ext(path) == "png" {
         pix.encode_png().map_err(|e| e.to_string())?
     } else {

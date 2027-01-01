@@ -20,9 +20,11 @@ pub struct Preferences {
     pub auto_agent: bool,
     pub reconnect: bool,
     pub translate: bool,
+    pub online_tags: bool,
     pub sidebar: Option<f32>,
     pub dark: bool,
     pub notes: bool,
+    pub layouts: Vec<library::Template>,
 }
 fn settings_path() -> Option<PathBuf> {
     if cfg!(test) {
@@ -109,6 +111,7 @@ pub enum Section {
     Templates,
     Layers,
     Commands,
+    Fonts,
     Versions,
     Roles,
 }
@@ -136,6 +139,9 @@ pub struct Studio {
     polled: Instant,
     requests: Vec<manga_core::Request>,
     pub search: String,
+    pub layouts: Vec<cpui::Bitmap>,
+    pub layout_count: usize,
+    pub layout_name: String,
     pub role: usize,
     pub hints: [tags::Hints; 3],
     pub restore: Option<i64>,
@@ -163,6 +169,9 @@ impl Default for Studio {
             polled: Instant::now(),
             requests: vec![],
             search: String::new(),
+            layouts: vec![],
+            layout_count: 0,
+            layout_name: String::new(),
             role: 0,
             hints: Default::default(),
             restore: None,
@@ -491,32 +500,16 @@ impl Studio {
             }
         });
     }
+    pub fn waiting(&self) -> usize {
+        self.queue.len() + usize::from(self.running.is_some()) + self.requests.len()
+    }
+    pub fn allowance(&self) -> Option<(f64, f64)> {
+        Some((
+            self.quota["remaining"].as_f64()?,
+            self.quota["capacity"].as_f64()?,
+        ))
+    }
     pub fn bar(&mut self, ui: &mut Ui<'_>) {
-        ui.row().gap(4).w_fill().children(|ui| {
-            let q = self.quota["remaining"]
-                .as_f64()
-                .map(|n| format!("{n:.1}"))
-                .unwrap_or("渠道".into());
-            let count = self.queue.len() + usize::from(self.running.is_some());
-            for (text, tab) in [
-                (q, Section::Settings),
-                ("画风".into(), Section::Styles),
-                (
-                    format!("队列 {}", count + self.requests.len()),
-                    Section::Queue,
-                ),
-                ("版本".into(), Section::Versions),
-            ] {
-                let b = ui.button(text).small().w_fill();
-                if (if self.section == tab { b.primary() } else { b }).clicked() {
-                    self.section = if self.section == tab {
-                        Section::Main
-                    } else {
-                        tab
-                    }
-                }
-            }
-        });
         if let Some(job) = &self.running {
             ui.text(format!(
                 "{} · 生成中 {}s",
@@ -529,25 +522,62 @@ impl Studio {
         }
     }
     pub fn actions(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
-        ui.row().w_fill().gap(4).children(|ui| {
-            for i in 1..=4 {
-                let b = ui.button(format!("{i}张")).small().w_fill();
-                if (if self.count == i { b.primary() } else { b }).clicked() {
-                    self.count = i
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            ui.text("生成数量").muted();
+            ui.text("").w_fill();
+            ui.segmented(&mut self.count).small().children(|g| {
+                for i in 1..=4 {
+                    g.item(i, format!("{i} 张"));
                 }
-            }
-            if ui.button("生成").primary().clicked() {
+            });
+        });
+        ui.row().w_fill().gap(6).children(|ui| {
+            if ui
+                .button(if ed.page().whole {
+                    "生成整页"
+                } else {
+                    "生成本格"
+                })
+                .icon(Icon::Play)
+                .primary()
+                .w_fill()
+                .large()
+                .clicked()
+            {
                 self.submit(ed, "manual")
+            }
+            if ui
+                .button(format!("队列  {}", self.waiting()))
+                .icon(Icon::Checklist)
+                .outline()
+                .large()
+                .clicked()
+            {
+                self.section = Section::Queue
             }
         });
         ui.row().w_fill().gap(4).children(|ui| {
-            if ui.button("整话补缺").small().w_fill().clicked() {
+            if ui
+                .button("整话补缺")
+                .icon(Icon::Layers)
+                .small()
+                .ghost()
+                .w_fill()
+                .clicked()
+            {
                 self.submit(ed, "missing")
             }
-            if ui.button("选页选格").small().w_fill().clicked() {
+            if ui
+                .button("选页重绘")
+                .icon(Icon::Film)
+                .small()
+                .ghost()
+                .w_fill()
+                .clicked()
+            {
                 self.section = Section::Batch
             }
-            if ui.button("模板").small().w_fill().clicked() {
+            if super::mini(ui, "分镜模板", Icon::Files, false) {
                 self.section = Section::Templates
             }
         });
@@ -627,6 +657,17 @@ impl Studio {
             .clicked()
         {
             self.prefs.translate = !self.prefs.translate;
+            self.save_settings()
+        }
+        if ui
+            .button(if self.prefs.online_tags {
+                "✓ NovelAI 词条联想"
+            } else {
+                "启用 NovelAI 词条联想"
+            })
+            .clicked()
+        {
+            self.prefs.online_tags = !self.prefs.online_tags;
             self.save_settings()
         }
         ui.heading("生成渠道");
