@@ -1,3 +1,5 @@
+> 目前不推荐使用，你可能看不懂 GPT 奇怪的README，我也还没做好优化和一次完整使用。
+
 # Manga Atelier
 
 Manga Atelier 是一款在 Windows 上使用的 AI 漫画工作台。你可以把分镜排成漫画页，用 NovelAI 逐格或整页生图，再挑图、加对白，最后导出整话。
