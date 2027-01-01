@@ -1652,12 +1652,12 @@ impl App for Window {
     }
 }
 fn app_icon() -> cpui::Bitmap {
-    cpui::Bitmap::from_png(include_bytes!("../../cpu/atelier.png")).expect("app icon")
+    cpui::Bitmap::from_png(include_bytes!("../atelier.png")).expect("app icon")
 }
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 18")
+    let options = Options::new("Manga Atelier  /  v0.10")
         .icon(app_icon())
         .size(1400, 900)
         .min_size(1020, 670)

@@ -1,8 +1,8 @@
 [workspace]
 [package]
 name="atelier-cpu"
-default-run="atelier-reader"
-version="0.1.0"
+default-run="atelier-editor"
+version="0.10.0"
 edition="2024"
 license="AGPL-3.0-only"
 [dependencies]
@@ -28,4 +28,4 @@ name="atelier-reader"
 path="../src/bin/reader.rs"
 [[bin]]
 name="atelier-editor"
-path="../src/bin/editor.rs"
+path="src/editor.rs"

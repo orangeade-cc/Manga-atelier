@@ -81,4 +81,4 @@
 
 ## CPUI 03
 
-Windows 原生入口在 native-lab/src/bin/editor.rs。shelf.rs 管理工程和文件夹，reader_view.rs 按可见页面请求阅读预览，studio.rs 管理本机偏好、额度和单通道队列。spec.rs 对应 ui/src/generation.ts，调用共用的 manga-nai 客户端。凭据、网络请求、订阅判断和词库查询由两个桌面端共享，工程操作、散图备份和替换校验在 manga-core。旧版 Tauri 继续可构建。功能边界与运行方式见 [CPUI 03](../native-lab/CPUI-03.md)。
+Windows 原生入口在 native-lab/cpu/src/editor.rs。shelf.rs 管理工程和文件夹，reader_view.rs 按可见页面请求阅读预览，studio.rs 管理本机偏好、额度和单通道队列。spec.rs 对应 ui/src/generation.ts，调用共用的 manga-nai 客户端。凭据、网络请求、订阅判断和词库查询由两个桌面端共享，工程操作、散图备份和替换校验在 manga-core。旧版 Tauri 继续可构建。功能边界与运行方式见 [原生前端说明](../native-lab/cpu/README.md)。

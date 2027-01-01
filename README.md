@@ -18,7 +18,9 @@ Manga Atelier 是一款在 Windows 上使用的 AI 漫画工作台。你可以�
 
 ## 获取与使用
 
-当前仓库提供源码。首次运行请看[Windows 构建说明](docs/DEVELOPMENT.md#启动桌面版)。已有试用包的用户可以直接打开 `manga-atelier.exe`，或双击 `Open-Demo.cmd` 试编六页示例漫画。
+[下载 Windows x64 版](https://github.com/orangeade-cc/Manga-atelier/releases/tag/v0.10)，解压后打开 `atelier-editor.exe`。首次使用可以直接新建工程。
+
+[原生前端说明](native-lab/cpu/README.md) · [旧版构建说明](docs/DEVELOPMENT.md#启动桌面版)
 
 [使用手册](docs/GUIDE.md) · [让 AI 助手交付分镜](docs/HANDOFF.md) · [版本记录](docs/CHANGELOG.md)
 
