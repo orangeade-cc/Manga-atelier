@@ -1,4 +1,4 @@
-pub use image::{Frame, RgbaImage};
+pub use image::{Frame, RgbaImage, open as read_png};
 use manga_core::{Book, Page, Panel, Project};
 use std::{collections::HashMap, path::Path};
 use tiny_skia::{
@@ -241,3 +241,24 @@ mod tests {
 }
 
 pub mod editor;
+
+pub mod paint;
+
+pub use tiny_skia::Pixmap as Preview;
+
+pub fn thumbnail(dir: &Path, name: &str, crop: Option<[f64; 4]>) -> Option<RgbaImage> {
+    let base = dir.join("assets").canonicalize().ok()?;
+    let image = stream::decode(&base, name)?;
+    let raw = RgbaImage::from_raw(image.width(), image.height(), image.take())?;
+    let mut img = image::DynamicImage::ImageRgba8(raw);
+    if let Some([x, y, w, h]) = crop {
+        let (sw, sh) = (img.width() as f64, img.height() as f64);
+        img = img.crop_imm(
+            (x * sw) as u32,
+            (y * sh) as u32,
+            ((w * sw) as u32).max(1),
+            ((h * sh) as u32).max(1),
+        );
+    }
+    Some(img.thumbnail(112, 144).to_rgba8())
+}

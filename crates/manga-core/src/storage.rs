@@ -244,6 +244,25 @@ impl Project {
         panels: &[String],
         missing: bool,
     ) -> Result<Vec<Request>> {
+        self.enqueue_inner(ids, panels, missing, None)
+    }
+    /// 编辑窗口只能提交已保存的修订，同一修订的待处理目标去重。
+    pub fn enqueue_draft(
+        &mut self,
+        ids: &[String],
+        panels: &[String],
+        missing: bool,
+        revision: i64,
+    ) -> Result<Vec<Request>> {
+        self.enqueue_inner(ids, panels, missing, Some(revision))
+    }
+    fn enqueue_inner(
+        &mut self,
+        ids: &[String],
+        panels: &[String],
+        missing: bool,
+        expected: Option<i64>,
+    ) -> Result<Vec<Request>> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -253,6 +272,10 @@ impl Project {
             "需指定页，选择画格时限单页"
         );
         tx.execute_batch("CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT,revision INTEGER NOT NULL,page TEXT NOT NULL,panel TEXT NOT NULL,status TEXT NOT NULL);")?;
+        ensure!(
+            expected.is_none_or(|r| r == current.revision),
+            "工程已更新，请重新打开"
+        );
         let mut result = vec![];
         let mut seen = BTreeSet::new();
         for id in ids {
@@ -282,6 +305,7 @@ impl Project {
                 {
                     continue;
                 }
+                if expected.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE revision=?1 AND page=?2 AND panel=?3 AND status='pending')",params![current.revision,id,panel.id],|row|row.get::<_,bool>(0))?{continue}
                 tx.execute(
                     "INSERT INTO requests(revision,page,panel,status) VALUES(?1,?2,?3,'pending')",
                     params![current.revision, id, panel.id],
@@ -358,6 +382,15 @@ fn requests_and_restore() {
     let ids = db
         .enqueue(&["station".into()], &["wide".into()], true)
         .unwrap();
+    assert!(
+        db.enqueue_draft(&["station".into()], &["wide".into()], true, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        db.enqueue_draft(&["station".into()], &[], false, 1)
+            .is_err()
+    );
     assert_eq!(db.requests().unwrap().len(), 1);
     assert!(db.claim(ids[0].id, "claimed").unwrap());
     assert!(!db.claim(ids[0].id, "claimed").unwrap());

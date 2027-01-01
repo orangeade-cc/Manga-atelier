@@ -4,7 +4,7 @@ use crate::{
     scene::{Action, Box2, View},
 };
 use manga_core::{
-    Bubble, Operation, Patch, Project, Shape,
+    Bubble, Operation, Page, Panel, Patch, Project, Review, ReviewState, Shape, Stroke, Take,
     live::{ContextPage, Live},
 };
 use std::{
@@ -16,11 +16,54 @@ use std::{
 
 #[derive(Default)]
 struct History {
-    past: Vec<Vec<Bubble>>,
-    future: Vec<Vec<Bubble>>,
+    past: Vec<Step>,
+    future: Vec<Step>,
+}
+// A long brush session must not retain a copy of all earlier paths per point.
+enum Step {
+    Page(Box<Page>),
+    Grid(Option<u16>),
+    Pop(bool),
+    Push(bool, Stroke),
+}
+impl Step {
+    fn record(mut old: Page, new: &Page) -> Self {
+        if old.grid != new.grid {
+            return Self::Grid(old.grid);
+        }
+        if new.mask.len() == old.mask.len() + 1 {
+            return Self::Pop(true);
+        }
+        if new.ink.len() == old.ink.len() + 1 {
+            return Self::Pop(false);
+        }
+        old.mask = Vec::new();
+        old.ink = Vec::new();
+        Self::Page(Box::new(old))
+    }
+    fn swap(self, p: &mut Page) -> Self {
+        match self {
+            Self::Grid(n) => Self::Grid(std::mem::replace(&mut p.grid, n)),
+            Self::Pop(mask) => {
+                let strokes = if mask { &mut p.mask } else { &mut p.ink };
+                Self::Push(mask, strokes.pop().expect("undo appended stroke"))
+            }
+            Self::Push(mask, line) => {
+                let strokes = if mask { &mut p.mask } else { &mut p.ink };
+                strokes.push(line);
+                Self::Pop(mask)
+            }
+            Self::Page(mut prev) => {
+                prev.mask = std::mem::take(&mut p.mask);
+                prev.ink = std::mem::take(&mut p.ink);
+                prev.grid = p.grid;
+                Self::Page(Box::new(std::mem::replace(p, *prev)))
+            }
+        }
+    }
 }
 struct Drag {
-    before: Vec<Bubble>,
+    before: Page,
     tail: bool,
     dx: f32,
     dy: f32,
@@ -34,14 +77,30 @@ pub struct Editor {
     pub generation: u64,
     pub error: String,
     project: Project,
-    _lock: File,
+    lock: File,
     live: Option<Live>,
     published: Option<Publication>,
-    original: BTreeMap<usize, Vec<Bubble>>,
-    history: HashMap<usize, History>,
+    original: BTreeMap<usize, Page>,
+    history: HashMap<(usize, bool), History>,
+    pub mask_mode: bool,
+    pub root: std::path::PathBuf,
+    pub rebuild: Option<usize>,
+    pub reordered: bool,
     dirty_since: Option<Instant>,
     drag: Option<Drag>,
     typing: Option<(usize, usize, Instant)>,
+}
+fn base_changed(a: &Page, b: &Page) -> bool {
+    fn visible(f: &Panel) -> impl PartialEq + '_ {
+        (&f.image, f.rect, f.crop, f.framing, f.border, &f.polygon)
+    }
+    a.whole != b.whole
+        || a.ink != b.ink
+        || a.panels
+            .iter()
+            .map(visible)
+            .ne(b.panels.iter().map(visible))
+        || a.full.as_ref().map(visible) != b.full.as_ref().map(visible)
 }
 impl Editor {
     pub fn open(dir: &Path) -> Result<Self, String> {
@@ -66,7 +125,7 @@ impl Editor {
             source,
             view,
             project,
-            _lock: lock,
+            lock,
             revision: state.revision,
             generation: 0,
             error,
@@ -74,6 +133,10 @@ impl Editor {
             published: None,
             original: Default::default(),
             history: Default::default(),
+            mask_mode: false,
+            root: dir.to_owned(),
+            rebuild: None,
+            reordered: false,
             dirty_since: None,
             drag: None,
             typing: None,
@@ -107,7 +170,7 @@ impl Editor {
             } else {
                 self.selected
                     .and_then(|i| p.bubbles.get(i).map(|b| b.id.clone()))
-                    .or_else(|| p.panels.get(v.active).map(|f| f.id.clone()))
+                    .or_else(|| self.panel().map(|f| f.id.clone()))
             };
             live.publish(ContextPage {
                 revision: self.revision,
@@ -126,25 +189,40 @@ impl Editor {
             self.error = e.to_string()
         }
     }
-    fn changed(&mut self, old: Vec<Bubble>, group: bool) {
+    fn changed(&mut self, old: Page, group: bool) {
         let i = self.view.index;
-        if old == self.page().bubbles {
+        if &old == self.page() {
             return;
         }
+        if base_changed(&old, self.page()) {
+            self.rebuild = Some(i)
+        }
+        if old.review == self.page().review
+            && self
+                .page()
+                .review
+                .as_ref()
+                .is_some_and(|r| r.state == ReviewState::Passed)
+            && crate::paint::stamp(self.page()) != crate::paint::stamp(&old)
+        {
+            self.source.book.pages[i].review = None;
+        }
         self.original.entry(i).or_insert_with(|| old.clone());
-        let h = self.history.entry(i).or_default();
+        let mask = old.mask != self.page().mask || old.grid != self.page().grid;
+        let step = Step::record(old, self.page());
+        let h = self.history.entry((i, mask)).or_default();
         if !group {
-            if h.past.len() == 100 {
+            if h.past.len() == 40 {
                 h.past.remove(0);
             }
-            h.past.push(old);
+            h.past.push(step);
         }
         h.future.clear();
         self.touch();
     }
     fn touch(&mut self) {
         let i = self.view.index;
-        if self.original.get(&i) == Some(&self.page().bubbles) {
+        if self.original.get(&i) == Some(self.page()) {
             self.original.remove(&i);
         }
         self.view.dirty = Some(i);
@@ -159,17 +237,35 @@ impl Editor {
         self.end_drag();
         self.typing = None;
         let i = self.view.index;
-        let h = self.history.entry(i).or_default();
+        let h = self.history.entry((i, self.mask_mode)).or_default();
         let (from, to) = if redo {
             (&mut h.future, &mut h.past)
         } else {
             (&mut h.past, &mut h.future)
         };
         if let Some(prev) = from.pop() {
-            let slot = &mut self.source.book.pages[i].bubbles;
+            let slot = &mut self.source.book.pages[i];
             self.original.entry(i).or_insert_with(|| slot.clone());
-            to.push(std::mem::replace(slot, prev));
-            self.selected = self.selected.filter(|k| *k < slot.len());
+            let rebuild = match &prev {
+                Step::Page(page) => {
+                    page.panels != slot.panels || page.full != slot.full || page.whole != slot.whole
+                }
+                Step::Grid(_) => false,
+                Step::Pop(mask) | Step::Push(mask, _) => !*mask,
+            };
+            let review = slot.review.take();
+            to.push(prev.swap(slot));
+            if review.is_some() {
+                slot.review = review
+            }
+            if crate::paint::status(slot).is_none() {
+                slot.review = None
+            }
+            if rebuild {
+                self.rebuild = Some(i)
+            }
+            self.view.active = self.view.active.min(slot.panels.len().saturating_sub(1));
+            self.selected = self.selected.filter(|k| *k < slot.bubbles.len());
             self.touch()
         }
     }
@@ -180,7 +276,7 @@ impl Editor {
         if p.bubbles[index].locked {
             return;
         }
-        let before = p.bubbles.clone();
+        let before = p.clone();
         f(&mut p.bubbles[index]);
         let join = typing
             && self.typing.is_some_and(|(j, k, time)| {
@@ -193,7 +289,7 @@ impl Editor {
         self.end_drag();
         self.typing = None;
         let p = &mut self.source.book.pages[self.view.index];
-        let before = p.bubbles.clone();
+        let before = p.clone();
         let id = (1..)
             .map(|i| format!("bubble-{i}"))
             .find(|id| {
@@ -297,7 +393,7 @@ impl Editor {
         let target = if tail { b.tail } else { b.center };
         self.typing = None;
         self.drag = Some(Drag {
-            before: self.page().bubbles.clone(),
+            before: self.page().clone(),
             tail,
             dx: x - paper.0 - paper.2 * target[0] as f32,
             dy: y - paper.1 - paper.3 * target[1] as f32,
@@ -334,6 +430,290 @@ impl Editor {
             self.changed(d.before, false)
         }
     }
+    pub fn change(&mut self, f: impl FnOnce(&mut Page)) {
+        self.end_drag();
+        self.typing = None;
+        let p = &mut self.source.book.pages[self.view.index];
+        let old = p.clone();
+        f(p);
+        self.changed(old, false);
+    }
+    pub fn panel(&self) -> Option<&Panel> {
+        if self.page().whole {
+            self.page().full.as_ref()
+        } else {
+            self.page().panels.get(self.view.active)
+        }
+    }
+    pub fn frame_edit(&mut self, f: impl FnOnce(&mut Panel)) {
+        let k = self.view.active;
+        self.change(|p| {
+            if let Some(t) = if p.whole {
+                p.full.as_mut()
+            } else {
+                p.panels.get_mut(k)
+            } {
+                f(t)
+            }
+        })
+    }
+    pub fn import(&mut self, file: &Path) -> Result<(), String> {
+        if self.panel().is_none() {
+            return Err("请先选择画格".into());
+        }
+        let data = std::fs::read(file).map_err(|e| e.to_string())?;
+        let name = manga_core::import_image(&self.root, &data).map_err(|e| e.to_string())?;
+        self.frame_edit(|f| {
+            adopt(
+                f,
+                Take {
+                    image: name,
+                    crop: None,
+                    generation: None,
+                    framing: None,
+                },
+            )
+        });
+        Ok(())
+    }
+    pub fn choose(&mut self, n: usize) {
+        self.frame_edit(|f| {
+            if n < f.candidates.len() {
+                let take = f.candidates.remove(n);
+                adopt(f, take)
+            }
+        })
+    }
+    pub fn remove_bubble(&mut self) {
+        if let Some(index) = self.selected.take() {
+            self.change(|p| {
+                let b = p.bubbles.remove(index);
+                p.stack.retain(|id| id != &b.id);
+            })
+        }
+    }
+    pub fn stroke(&mut self, s: Stroke) {
+        let mask = self.mask_mode;
+        self.change(|p| if mask { p.mask.push(s) } else { p.ink.push(s) })
+    }
+    pub fn review(&mut self, state: ReviewState) {
+        let i = self.view.index;
+        let p = &mut self.source.book.pages[i];
+        self.original.entry(i).or_insert_with(|| p.clone());
+        p.review = Some(Review {
+            state: state.clone(),
+            stamp: crate::paint::stamp(p),
+        });
+        self.touch();
+        if state == ReviewState::Passed {
+            let n = self.source.book.pages.len();
+            if let Some(j) = (1..n)
+                .map(|d| (i + d) % n)
+                .find(|j| crate::paint::status(self.source.page(*j)).is_none())
+            {
+                self.navigate(Action::Goto(j))
+            }
+        }
+    }
+    pub fn launch_desktop(&self, exe: &Path) -> Result<(), String> {
+        if self.dirty() {
+            return Err("请先保存工程".into());
+        }
+        self.lock.unlock().map_err(|e| e.to_string())?;
+        if let Err(e) = std::process::Command::new(exe).arg(&self.root).spawn() {
+            self.lock
+                .try_lock()
+                .map_err(|_| "工程已由其他窗口接管".to_owned())?;
+            return Err(e.to_string());
+        }
+        Ok(())
+    }
+    pub fn enqueue(&mut self, missing: bool) -> Result<usize, String> {
+        if !self.save() {
+            return Err(self.error.clone());
+        }
+        let (pages, panels) = if missing {
+            (
+                self.source
+                    .book
+                    .pages
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect(),
+                vec![],
+            )
+        } else {
+            (
+                vec![self.page().id.clone()],
+                vec![self.panel().ok_or("请选择画格")?.id.clone()],
+            )
+        };
+        self.project
+            .enqueue_draft(&pages, &panels, missing, self.revision)
+            .map(|ids| ids.len())
+            .map_err(|e| e.to_string())
+    }
+    pub fn duplicate(&mut self) {
+        let Some(index) = self.selected else { return };
+        self.change(|p| {
+            let mut b = p.bubbles[index].clone();
+            b.id = (1..)
+                .map(|i| format!("copy-{i}"))
+                .find(|id| {
+                    !p.panels.iter().chain(p.full.iter()).any(|f| f.id == *id)
+                        && !p.bubbles.iter().any(|b| b.id == *id)
+                })
+                .unwrap();
+            for pt in [&mut b.center, &mut b.tail] {
+                for v in pt {
+                    *v = (*v + 0.03).min(1.)
+                }
+            }
+            p.bubbles.push(b);
+        });
+        self.selected = Some(self.page().bubbles.len() - 1)
+    }
+    fn sequence(&mut self, op: Operation, focus: usize) {
+        if !self.save() {
+            return;
+        }
+        let result = self
+            .project
+            .save_draft(Patch {
+                base_revision: self.revision,
+                message: "整理页序".into(),
+                operations: vec![op],
+            })
+            .and_then(|receipt| self.project.snapshot(Some(receipt.revision)));
+        match result {
+            Ok(s) => {
+                let mut remap = HashMap::new();
+                for (n, page) in s.book.pages.iter().enumerate() {
+                    if let Some(old) = self.source.book.pages.iter().position(|p| p.id == page.id) {
+                        for mask in [true, false] {
+                            if let Some(h) = self.history.remove(&(old, mask)) {
+                                remap.insert((n, mask), h);
+                            }
+                        }
+                    }
+                }
+                self.history = remap;
+                self.source.book = s.book;
+                self.revision = s.revision;
+                self.generation += 1;
+                self.reordered = true;
+                self.view.dirty = None;
+                self.navigate(Action::Goto(focus));
+                self.publish(false);
+            }
+            Err(e) => self.error = e.to_string(),
+        }
+    }
+    pub fn move_page(&mut self, from: usize, to: usize) {
+        let pages = &self.source.book.pages;
+        if from == to || from >= pages.len() || to >= pages.len() {
+            return;
+        }
+        let before = pages.get(to + usize::from(from < to)).map(|p| p.id.clone());
+        self.sequence(
+            Operation::MovePage {
+                page_id: pages[from].id.clone(),
+                before,
+            },
+            to,
+        )
+    }
+    pub fn insert(&mut self, copy: bool) {
+        let mut p = self.page().clone();
+        p.id = (1..)
+            .map(|i| format!("page-{i}"))
+            .find(|id| self.source.book.pages.iter().all(|p| p.id != *id))
+            .unwrap();
+        p.review = None;
+        if copy {
+            p.title.push_str(" 副本")
+        } else {
+            p.title = "新页".into();
+            p.stack.clear();
+            p.mask.clear();
+            p.ink.clear();
+            p.bubbles.clear();
+            p.panels.clear();
+            p.full = None;
+            p.whole = false;
+            p.guide = None;
+            p.reference = None;
+            p.scene.clear();
+            p.scene_negative.clear();
+            p.panels
+                .push(blank_panel("panel-1".into(), [0., 0., 1., 1.]));
+        }
+        let i = self.view.index + 1;
+        let before = self.source.book.pages.get(i).map(|p| p.id.clone());
+        self.sequence(Operation::InsertPage { before, page: p }, i)
+    }
+    pub fn add_frame(&mut self, copy: bool) {
+        if self.page().whole {
+            return;
+        }
+        let k = self.view.active;
+        self.change(|p| {
+            let id = (1..)
+                .map(|i| format!("frame-{i}"))
+                .find(|id| {
+                    !p.panels.iter().chain(p.full.iter()).any(|f| f.id == *id)
+                        && !p.bubbles.iter().any(|b| b.id == *id)
+                })
+                .unwrap();
+            let mut f = blank_panel(id.clone(), [0.25, 0.25, 0.5, 0.4]);
+            if copy && let Some(src) = p.panels.get(k) {
+                f = src.clone();
+                f.id = id;
+                for j in 0..2 {
+                    f.rect[j] = (f.rect[j] + 0.04).min(1. - f.rect[j + 2])
+                }
+            }
+            p.panels.push(f);
+        });
+        self.view.active = self.page().panels.len() - 1
+    }
+    pub fn delete_frame(&mut self) {
+        let k = self.view.active;
+        if self.page().whole || self.page().panels.get(k).is_none() {
+            return;
+        }
+        self.change(|p| {
+            let f = p.panels.remove(k);
+            p.stack.retain(|id| id != &f.id)
+        });
+        self.view.active = k.saturating_sub(1)
+    }
+    pub fn checkpoint(&mut self) -> bool {
+        if !self.save() {
+            return false;
+        }
+        match self.project.checkpoint(
+            self.revision,
+            self.revision,
+            &format!("手动版本 r{}", self.revision),
+        ) {
+            Ok(s) => {
+                self.revision = s.revision;
+                true
+            }
+            Err(e) => {
+                self.error = e.to_string();
+                false
+            }
+        }
+    }
+    pub fn save_in(&self) -> Option<Duration> {
+        self.dirty_since.map(|t| {
+            Duration::from_secs(300)
+                .saturating_sub(t.elapsed())
+                .max(Duration::from_millis(100))
+        })
+    }
     pub fn due(&self) -> bool {
         self.dirty_since
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(300))
@@ -354,7 +734,7 @@ impl Editor {
             .collect();
         match self.project.save_draft(Patch {
             base_revision: self.revision,
-            message: "CPUI 嵌字".into(),
+            message: "CPUI 工作稿".into(),
             operations,
         }) {
             Ok(receipt) => {
@@ -371,5 +751,41 @@ impl Editor {
                 false
             }
         }
+    }
+}
+
+fn adopt(f: &mut Panel, t: Take) {
+    if let Some(image) = f.image.replace(t.image) {
+        f.candidates.insert(
+            0,
+            Take {
+                image,
+                crop: f.crop,
+                generation: f.generation.take(),
+                framing: f.framing,
+            },
+        )
+    }
+    f.crop = t.crop;
+    f.framing = t.framing;
+    f.generation = t.generation;
+}
+
+fn blank_panel(id: String, rect: [f64; 4]) -> Panel {
+    Panel {
+        id,
+        rect,
+        no_reference: false,
+        reference: None,
+        generation: None,
+        anchors: vec![],
+        polygon: vec![],
+        border: None,
+        candidates: vec![],
+        framing: None,
+        image: None,
+        crop: None,
+        prompt: String::new(),
+        negative: String::new(),
     }
 }

@@ -90,7 +90,7 @@ fn dimensions(w: u32, h: u32, small: bool) -> (u32, u32) {
         (h * k).round().max(1.) as u32,
     )
 }
-fn decode(dir: &Path, name: &str) -> Option<Pixmap> {
+pub(crate) fn decode(dir: &Path, name: &str) -> Option<Pixmap> {
     let file = dir.join(name).canonicalize().ok()?;
     if file.parent() != Some(dir) {
         return None;
@@ -189,6 +189,7 @@ pub struct Stream {
     base: Lru<usize>,
     thumb: Lru<usize>,
     display: Option<(usize, Pixmap)>,
+    reject: bool,
     previous: Vec<manga_core::Bubble>,
     pub updated_pixels: usize,
     missing: std::collections::HashSet<usize>,
@@ -217,12 +218,23 @@ impl Stream {
             base: Lru::new(BASE),
             thumb: Lru::new(MINI),
             display: None,
+            reject: false,
             previous: vec![],
             updated_pixels: 0,
             missing: Default::default(),
             decodes: 0,
             asset_bytes: 0,
             discarded: 0,
+        }
+    }
+    pub fn invalidate_page(&mut self, i: usize) {
+        self.base.invalidate(&i);
+        if self.display.as_ref().is_some_and(|(k, _)| *k == i) {
+            self.display = None
+        }
+        if self.busy.is_some_and(|(k, _)| k == i) {
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+            self.reject = true;
         }
     }
     pub fn cached_bytes(&self) -> usize {
@@ -289,7 +301,8 @@ impl Stream {
             self.decodes = done.decodes;
             self.asset_bytes = done.asset_bytes;
             let (j, small) = done.key;
-            if let Some(mut pix) = done.image
+            if !std::mem::take(&mut self.reject)
+                && let Some(mut pix) = done.image
                 && jobs.contains(&done.key)
             {
                 if done.missing {
@@ -297,6 +310,7 @@ impl Stream {
                 } else {
                     self.missing.remove(&j);
                 }
+                crate::paint::draw_ink(&mut pix, src.page(j));
                 if small {
                     src.lettering(j, &mut pix);
                     self.thumb.put(j, pix);
@@ -311,7 +325,7 @@ impl Stream {
         if let Some(j) = v.dirty.take() {
             if self.base.pixels.contains_key(&j) {
                 self.thumbnail(src, j)
-            } else {
+            } else if j != i || v.overview {
                 self.thumb.invalidate(&j)
             }
             if let Some((id, image)) = &mut self.display

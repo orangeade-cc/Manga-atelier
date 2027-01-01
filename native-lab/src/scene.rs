@@ -27,6 +27,7 @@ pub enum Action {
 pub struct View {
     pub index: usize,
     pub zoom: f32,
+    pub pan: (f32, f32),
     pub overview: bool,
     pub grid_start: usize,
     pub active: usize,
@@ -93,6 +94,7 @@ impl Default for View {
         Self {
             index: 1,
             zoom: 1.,
+            pan: (0., 0.),
             overview: false,
             grid_start: 0,
             active: 0,
@@ -158,6 +160,9 @@ impl View {
 
     pub fn apply(&mut self, a: Action, len: usize) {
         self.release();
+        if matches!(a, Action::Fit | Action::Goto(_) | Action::Move(_)) {
+            self.pan = (0., 0.)
+        }
         match a {
             Action::Goto(i) => {
                 self.index = i;
@@ -304,6 +309,18 @@ impl View {
                 if j == i { BLUE } else { SUB },
                 format!("{:02}", j + 1),
             );
+            if backend.is_none()
+                && let Some(status) = crate::paint::status(page)
+            {
+                let pass = status == manga_core::ReviewState::Passed;
+                self.text(
+                    17.,
+                    y + 32.,
+                    13.,
+                    if pass { 0x148059 } else { 0xc74b23 },
+                    if pass { "✓" } else { "修" },
+                );
+            }
             self.hits.push((hit, Action::Goto(j)));
         }
         let canvas = Box2(l, 52., mid, h - 52.);
@@ -337,8 +354,11 @@ impl View {
             let aspect = p.width as f32 / p.height as f32;
             let ph = ((mid - 32.) / aspect).min(h - 84.) * self.zoom;
             let pw = ph * aspect;
-            let x = l + (mid - pw) * 0.5;
-            let y = 52. + (h - 52. - ph) * 0.5;
+            let mx = ((pw - mid) * 0.5 + 16.).max(0.);
+            let my = ((ph - h + 52.) * 0.5 + 16.).max(0.);
+            self.pan = (self.pan.0.clamp(-mx, mx), self.pan.1.clamp(-my, my));
+            let x = l + (mid - pw) * 0.5 + self.pan.0;
+            let y = 52. + (h - 52. - ph) * 0.5 + self.pan.1;
             self.ops.push(Op::Pic(i, false, Box2(x, y, pw, ph), canvas));
             for (k, f) in p.panels.iter().enumerate() {
                 let [a, b, c, d] = f.rect.map(|v| v as f32);

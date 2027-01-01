@@ -352,6 +352,7 @@ dependencies = [
  "ab_glyph",
  "image",
  "manga-core",
+ "serde_json",
  "tiny-skia",
 ]
 
