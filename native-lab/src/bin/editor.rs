@@ -710,8 +710,10 @@ impl App for Window {
         let dark = appearance::theme(ui, &self.studio.prefs);
         self.ed.view.prefetch = self.studio.prefs.prefetch.unwrap_or(3).min(3);
         self.ed.view.dark = dark;
-        let settings_open =
-            self.overview.open || ui.is_dialog_open("preferences") || ui.is_dialog_open("palette");
+        let settings_open = self.overview.open
+            || ui.is_dialog_open("preferences")
+            || ui.is_dialog_open("palette")
+            || ui.is_dialog_open("take-info");
         let side = self
             .studio
             .prefs
@@ -1120,20 +1122,72 @@ impl App for Window {
                             self.ed.view.overview,
                         ),
                         |ui| {
-                            ui.scroll()
+                            let frame = self.tools.mode == Mode::Frames
+                                && self.studio.section == Section::Main
+                                && !self.ed.view.overview;
+                            self.studio.prompt_rect = None;
+                            let mut jump = false;
+                            if frame
+                                && self.studio.prompt_pin
+                                && let Some(panel) = self.ed.panel()
+                            {
+                                ui.row()
+                                    .w_fill()
+                                    .h(38)
+                                    .px(10)
+                                    .gap(6)
+                                    .bg(surface)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(if self.ed.page().whole {
+                                            "整页".to_owned()
+                                        } else {
+                                            format!("第 {} 格", self.ed.view.active + 1)
+                                        })
+                                        .font_semibold()
+                                        .w(56);
+                                        let summary = panel
+                                            .prompt
+                                            .split_whitespace()
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        let label = if summary.is_empty() {
+                                            "画面描述"
+                                        } else {
+                                            &summary
+                                        };
+                                        let r =
+                                            ui.button(label).small().w_fill().ghost().response();
+                                        ui.tooltip(&r, label);
+                                        jump = r.clicked()
+                                            || mini(ui, "编辑画面描述", Icon::ChevronUp, false);
+                                    });
+                            }
+                            let (_, area) = ui
+                                .scroll()
                                 .fill()
-                                .p(
-                                    if side < 340.
-                                        || (self.tools.mode == Mode::Frames
-                                            && self.studio.section == Section::Main)
-                                    {
-                                        10
-                                    } else {
-                                        14
-                                    },
-                                )
+                                .p(if side < 340. || frame { 10 } else { 14 })
                                 .gap(8)
-                                .children(|ui| self.inspector(ui, side));
+                                .children_with_response(|ui| self.inspector(ui, side));
+                            let mut pin = false;
+                            if frame && let Some(r) = self.studio.prompt_rect {
+                                let top = area.rect().y;
+                                let distance = r.y - top;
+                                if jump {
+                                    ui.set_scroll_offset(
+                                        &area,
+                                        (ui.scroll_offset(&area) + distance - 48.).max(0.),
+                                    );
+                                    self.studio.prompt_focus = true;
+                                    ui.request_repaint();
+                                } else {
+                                    pin = ui.scroll_offset(&area) > 0. && distance + r.h < 0.;
+                                }
+                            }
+                            if self.studio.prompt_pin != pin {
+                                self.studio.prompt_pin = pin;
+                                ui.request_repaint();
+                            }
                         },
                     );
                     if self.tools.mode == Mode::Frames
@@ -1160,6 +1214,7 @@ impl App for Window {
                 });
             });
         });
+        self.tools.take_info(ui, &mut self.ed, &mut self.studio);
         if self.studio.section == Section::Settings {
             self.studio.section = Section::Main;
             self.studio.options = 0;
@@ -1202,6 +1257,11 @@ impl App for Window {
             self.ed.view.rail_start = None;
             self.dock.images.clear();
             ui.request_repaint();
+        }
+        if self.tools.mode == Mode::Frames {
+            self.studio.page_states(&mut self.ed)
+        } else {
+            self.ed.view.job_states.clear()
         }
         self.ed.view.canvas(&self.ed.source, w - side, h);
         if std::mem::take(&mut self.ed.reordered) {
@@ -1495,7 +1555,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 12")
+    let options = Options::new("Manga Atelier  /  CPUI · 13")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1869,12 +1929,33 @@ mod tests {
                 framing: None,
                 crop: None,
             };
+            draft.panel_prompt(false, "a".into());
+            draft.panel_prompt(false, "ab".into());
+            draft.panel_prompt(true, "c".into());
+            draft.undo(false);
+            assert_eq!(draft.panel().unwrap().prompt, "ab");
+            draft.undo(false);
+            assert_eq!(draft.panel().unwrap().prompt, "");
+            draft.add();
+            draft.view.canvas(&draft.source, 930., 880.);
+            let (b, _) = draft.handles().unwrap();
+            let (x, y) = (b.0 + b.2 / 2., b.1 + b.3 / 2.);
+            assert!(draft.grab(x, y));
+            draft.motion(x + 15., y + 17.);
+            draft.receive("page-1", "frame-1", result.clone()).unwrap();
+            draft.receive("page-1", "frame-1", result.clone()).unwrap();
+            draft.end_drag();
+            draft.undo(false);
+            assert_eq!(draft.panel().unwrap().candidates.len(), 1);
+            assert!(draft.panel().unwrap().image.is_some());
+            draft.undo(false);
+            assert_eq!(draft.panel().unwrap().candidates.len(), 1);
             draft.insert(false);
             let active = draft.page().id.clone();
             draft.receive("page-1", "frame-1", result.clone()).unwrap();
             draft.receive("page-1", "frame-1", result).unwrap();
             assert_eq!(draft.page().id, active);
-            assert_eq!(draft.source.page(0).panels[0].candidates.len(), 1);
+            assert_eq!(draft.source.page(0).panels[0].candidates.len(), 3);
             assert!(draft.save());
             let mut db = manga_core::Project::open(&draft.root, true).unwrap();
             let mut p = draft.page().clone();
@@ -2189,6 +2270,27 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(26));
                     }
                     snap(&mut wide, "picker.png");
+                    desk.input.push_key(Key::Down);
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.studio.artist_cursor, Some(1));
+                    desk.input.push_key(Key::Enter);
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.page().artist.as_ref().unwrap().name, "冬日车站");
+                    app.ed.undo(false);
+                    desk = cpui::Context::new(appearance::palette(false));
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    desk.input.pointer = Some((1210., 125.));
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    for _ in 0..7 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
                     desk.input.pointer = Some((1240., 315.));
                     desk.input.down = true;
                     desk.input.pressed = true;
@@ -2257,6 +2359,10 @@ mod tests {
                         desk.frame(&mut wide, &mut app);
                     }
                     snap(&mut wide, "jobs.png");
+                    assert_eq!(
+                        app.ed.view.job_states.get(&app.ed.page().id).map(|v| v.0),
+                        Some("待确认")
+                    );
                     app.studio.clear_preview();
                     app.studio.section = Section::Settings;
                     for _ in 0..8 {
@@ -2365,6 +2471,53 @@ mod tests {
             ctx.frame(&mut screen, &mut app);
         }
         snap(&mut screen, "scene.png");
+        app.tools.negatives = [true; 4];
+        app.tools.composite = true;
+        ctx.input.pointer = Some((852., 355.));
+        for _ in 0..4 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        for _ in 0..4 {
+            ctx.input.scroll = 300.;
+            ctx.frame(&mut screen, &mut app);
+        }
+        for _ in 0..12 {
+            ctx.frame(&mut screen, &mut app);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        snap(&mut screen, "pinned.png");
+        assert!(
+            app.studio.prompt_pin,
+            "prompt should remain visible on scroll"
+        );
+        ctx.input.pointer = Some((1001., 112.));
+        ctx.input.down = true;
+        ctx.input.pressed = true;
+        ctx.frame(&mut screen, &mut app);
+        ctx.input.down = false;
+        ctx.input.released = true;
+        for _ in 0..6 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        assert!(!app.studio.prompt_pin && app.input, "pin returns to prompt");
+        let f = app.ed.panel().unwrap();
+        let mut g = spec::preview(app.ed.page(), f).unwrap();
+        g.seed = 280014;
+        let before = f.clone();
+        app.tools.take_detail = Some((app.ed.page().id.clone(), f.id.clone(), g));
+        app.tools.show_take = true;
+        for _ in 0..8 {
+            ctx.frame(&mut screen, &mut app);
+            std::thread::sleep(Duration::from_millis(24));
+        }
+        assert!(app.tools.take_detail.is_some());
+        snap(&mut screen, "take-info.png");
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut screen, &mut app);
+        assert_eq!(app.ed.panel(), Some(&before));
+        app.tools.negatives = [false; 4];
+        app.tools.composite = false;
+        ctx = cpui::Context::new(appearance::palette(false));
         app.tools.scene_open = false;
         app.tools.negatives[1] = false;
         let actors = app.ed.page().panels[app.ed.view.active].anchors.clone();

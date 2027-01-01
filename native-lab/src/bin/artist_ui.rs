@@ -55,68 +55,122 @@ impl Studio {
                 .icon(Icon::ChevronDown)
                 .w_fill()
                 .response();
+            if trigger.clicked() && !ui.input().keys.contains(&Key::Enter) {
+                self.artist_cursor = None;
+                self.artist_query.clear();
+            }
             ui.popover(&trigger).children(|ui| {
                 ui.column().w(338).gap(8).children(|ui| {
-                    *input |= ui
+                    *input = true;
+                    let down = ui.take_key(Key::Down);
+                    let up = ui.take_key(Key::Up);
+                    let choose = ui.take_key(Key::Enter);
+                    let prev_query = self.artist_query.clone();
+                    let search = ui
                         .text_input(&mut self.artist_query)
                         .placeholder("搜索画师串")
                         .w_fill()
-                        .response()
-                        .focused();
-                    let q = self.artist_query.to_lowercase();
+                        .response();
+                    ui.focus_on_open(&search);
+                    let q = self.artist_query.trim().to_lowercase();
+                    let matches = self
+                        .prefs
+                        .artists
+                        .iter()
+                        .filter(|a| {
+                            a.name.to_lowercase().contains(&q)
+                                || a.prompt.to_lowercase().contains(&q)
+                        })
+                        .collect::<Vec<_>>();
+                    let len = matches.len();
+                    if prev_query != self.artist_query {
+                        self.artist_cursor = Some(0)
+                    }
+                    let mut cursor = self
+                        .artist_cursor
+                        .unwrap_or_else(|| {
+                            matches.iter().position(|a| a.name == r.name).unwrap_or(0)
+                        })
+                        .min(len.saturating_sub(1));
+                    if len > 0 && (up || down) {
+                        cursor = if down {
+                            (cursor + 1) % len
+                        } else {
+                            (cursor + len - 1) % len
+                        };
+                        self.artist_cursor = Some(cursor);
+                    }
+                    if choose && let Some(a) = matches.get(cursor) {
+                        selected = Some((*a).clone());
+                        ui.close_popover();
+                    }
                     let mut remove = None;
                     let mut default = None;
-                    ui.scroll().w_fill().h(302).gap(4).children(|ui| {
-                        let mut n = 0;
-                        for a in &self.prefs.artists {
-                            if !a.name.to_lowercase().contains(&q)
-                                && !a.prompt.to_lowercase().contains(&q)
-                            {
-                                continue;
-                            }
-                            n += 1;
-                            let bg = if a.name == r.name {
-                                ui.theme().muted
-                            } else {
-                                ui.theme().surface
-                            };
-                            ui.row()
-                                .w_fill()
-                                .p(6)
-                                .gap(6)
-                                .rounded_md()
-                                .bg(bg)
-                                .items_center()
-                                .children(|ui| {
-                                    let thumb = self.cover_cache.tile(ui, &self.prefs, &a.name, 54);
-                                    if ui.button(&a.name).ghost().w_fill().clicked() || thumb {
-                                        selected = Some(a.clone());
-                                        ui.close_popover()
-                                    }
-                                    let favorite =
-                                        self.prefs.default_artist.as_ref() == Some(&a.name);
-                                    if ui
-                                        .button(if favorite { "★" } else { "☆" })
-                                        .small()
-                                        .ghost()
-                                        .clicked()
-                                    {
-                                        default = Some(a.name.clone());
-                                    }
-                                    if mini(ui, "移除收藏", Icon::Trash, false) {
-                                        remove = Some(a.name.clone());
-                                    }
-                                });
-                        }
-                        if n == 0 {
-                            ui.text(if q.is_empty() {
-                                "暂无收藏"
-                            } else {
-                                "没有匹配的画师串"
-                            })
-                            .muted();
-                        }
-                    });
+                    let (_, list) =
+                        ui.scroll()
+                            .w_fill()
+                            .h(302)
+                            .gap(4)
+                            .children_with_response(|ui| {
+                                for (n, a) in matches.into_iter().enumerate() {
+                                    let bg = if cursor == n {
+                                        ui.theme().muted
+                                    } else {
+                                        ui.theme().surface
+                                    };
+                                    ui.row()
+                                        .w_fill()
+                                        .p(6)
+                                        .gap(6)
+                                        .rounded_md()
+                                        .bg(bg)
+                                        .items_center()
+                                        .children(|ui| {
+                                            let thumb =
+                                                self.cover_cache.tile(ui, &self.prefs, &a.name, 54);
+                                            if (ui.button(&a.name).ghost().w_fill().clicked()
+                                                || thumb)
+                                                && !choose
+                                            {
+                                                selected = Some(a.clone());
+                                                ui.close_popover()
+                                            }
+                                            if a.name == r.name {
+                                                let accent = ui.theme().accent;
+                                                ui.text("✓").text_color(accent);
+                                            }
+                                            let favorite =
+                                                self.prefs.default_artist.as_ref() == Some(&a.name);
+                                            if ui
+                                                .button(if favorite { "★" } else { "☆" })
+                                                .small()
+                                                .ghost()
+                                                .clicked()
+                                            {
+                                                default = Some(a.name.clone());
+                                            }
+                                            if mini(ui, "移除收藏", Icon::Trash, false) {
+                                                remove = Some(a.name.clone());
+                                            }
+                                        });
+                                }
+                                if len == 0 {
+                                    ui.text(if q.is_empty() {
+                                        "暂无收藏"
+                                    } else {
+                                        "没有匹配的画师串"
+                                    })
+                                    .muted();
+                                }
+                            });
+                    if up || down || search.changed() {
+                        let top = cursor as f32 * 70.;
+                        let offset = ui
+                            .scroll_offset(&list)
+                            .clamp((top + 66. - 302.).max(0.), top);
+                        ui.set_scroll_offset(&list, offset);
+                        ui.request_repaint();
+                    }
                     if let Some(name) = remove {
                         self.prefs.artists.retain(|v| v.name != name);
                         self.prefs.covers.remove(&name);

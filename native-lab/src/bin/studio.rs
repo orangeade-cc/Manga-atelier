@@ -186,6 +186,10 @@ pub struct Studio {
     pub alias: String,
     pub cover_cache: library::Covers,
     pub artist_query: String,
+    pub artist_cursor: Option<usize>,
+    pub prompt_rect: Option<Rect>,
+    pub prompt_pin: bool,
+    pub prompt_focus: bool,
     pub artist_more: bool,
     pub prefs: Preferences,
     pub section: Section,
@@ -232,6 +236,10 @@ impl Default for Studio {
                 .unwrap_or_default(),
             cover_cache: Default::default(),
             artist_query: String::new(),
+            artist_cursor: None,
+            prompt_rect: None,
+            prompt_pin: false,
+            prompt_focus: false,
             artist_more: false,
             url: prefs.route.clone().unwrap_or_default(),
             prefs,
@@ -492,6 +500,16 @@ impl Studio {
                 match reply.result {
                     Ok(Some(image)) => {
                         let j = job.as_ref().unwrap();
+                        let is_blank = ed
+                            .source
+                            .book
+                            .pages
+                            .iter()
+                            .find(|p| p.id == j.page)
+                            .and_then(|p| {
+                                p.panels.iter().chain(p.full.iter()).find(|f| f.id == j.id)
+                            })
+                            .is_some_and(|f| f.image.is_none());
                         match ed.receive(
                             &j.page,
                             &j.id,
@@ -503,7 +521,9 @@ impl Studio {
                             },
                         ) {
                             Ok(i) => {
-                                cache.invalidate_page(i);
+                                if is_blank {
+                                    cache.invalidate_page(i);
+                                }
                                 self.record(j, Ok(image), reply.thumb)
                             }
                             Err(e) => self.record(j, Err(format!("{e} · {image}")), None),

@@ -98,6 +98,7 @@ pub struct Editor {
     pub guides: [Option<f32>; 2],
     drag: Option<Drag>,
     typing: Option<(usize, usize, Instant)>,
+    prompt_edit: Option<(u64, usize, String, Instant)>,
 }
 fn base_changed(a: &Page, b: &Page) -> bool {
     fn visible(f: &Panel) -> impl PartialEq + '_ {
@@ -151,6 +152,7 @@ impl Editor {
             guides: [None; 2],
             drag: None,
             typing: None,
+            prompt_edit: None,
             selected: None,
             group: Default::default(),
             autosave_minutes: 5,
@@ -340,6 +342,7 @@ impl Editor {
         self.changed(before, false)
     }
     pub fn navigate(&mut self, action: Action) {
+        self.prompt_edit = None;
         self.end_drag();
         self.typing = None;
         if !matches!(action, Action::Zoom(_) | Action::Fit) {
@@ -809,6 +812,44 @@ impl Editor {
             self.page().panels.get(self.view.active)
         }
     }
+    // Only consecutive edits to the same field share one undo step.
+    pub fn prompt_change(&mut self, field: String, edit: impl FnOnce(&mut Page)) {
+        self.end_drag();
+        self.typing = None;
+        let i = self.view.index;
+        let join = self
+            .prompt_edit
+            .as_ref()
+            .is_some_and(|(generation, page, key, when)| {
+                *generation == self.generation
+                    && i == *page
+                    && *key == field
+                    && when.elapsed() < Duration::from_millis(700)
+            });
+        let p = &mut self.source.book.pages[i];
+        let before = p.clone();
+        edit(p);
+        self.changed(before, join);
+        self.prompt_edit = Some((self.generation, i, field, Instant::now()));
+    }
+    pub fn panel_prompt(&mut self, negative: bool, value: String) {
+        let Some(panel) = self.panel() else { return };
+        let key = format!("panel:{}:{negative}", panel.id);
+        let i = self.view.active;
+        self.prompt_change(key, |p| {
+            if let Some(f) = if p.whole {
+                p.full.as_mut()
+            } else {
+                p.panels.get_mut(i)
+            } {
+                if negative {
+                    f.negative = value
+                } else {
+                    f.prompt = value
+                }
+            }
+        });
+    }
     pub fn frame_edit(&mut self, f: impl FnOnce(&mut Panel)) {
         let k = self.view.active;
         self.change(|p| {
@@ -1106,38 +1147,48 @@ impl Editor {
         self.original.entry(i).or_insert(before);
         self.generation += 1;
         self.dirty_since.get_or_insert_with(Instant::now);
-        // New takes are external results. Keep them when undoing older text and layout edits.
-        if let Some(history) = self.history.get_mut(&(i, false)) {
-            let current = p
+        // A pointer drag holds an undo snapshot outside History until mouse-up.
+        let current = p
+            .panels
+            .iter()
+            .chain(p.full.iter())
+            .find(|f| f.id == id)
+            .unwrap();
+        let merge = |old: &mut Page| {
+            if let Some(target) = old
                 .panels
-                .iter()
-                .chain(p.full.iter())
-                .find(|f| f.id == id)
-                .unwrap();
+                .iter_mut()
+                .chain(old.full.iter_mut())
+                .find(|t| t.id == id)
+            {
+                if first && target.image.is_none() {
+                    target.image.clone_from(&current.image);
+                    target.generation.clone_from(&current.generation);
+                    target.crop = current.crop;
+                    target.framing = current.framing;
+                    old.review = None;
+                } else if first {
+                    target.candidates.insert(
+                        0,
+                        Take {
+                            image: current.image.clone().unwrap(),
+                            generation: current.generation.clone(),
+                            crop: current.crop,
+                            framing: current.framing,
+                        },
+                    );
+                } else {
+                    target.candidates.insert(0, current.candidates[0].clone());
+                }
+            }
+        };
+        if let Some(d) = self.drag.as_mut().filter(|d| d.before.id == page) {
+            merge(&mut d.before);
+        }
+        if let Some(history) = self.history.get_mut(&(i, false)) {
             for step in history.past.iter_mut().chain(history.future.iter_mut()) {
-                if let Step::Page(old) = step
-                    && let Some(target) = old
-                        .panels
-                        .iter_mut()
-                        .chain(old.full.iter_mut())
-                        .find(|t| t.id == id)
-                {
-                    if first && target.image.is_none() {
-                        target.image.clone_from(&current.image);
-                        target.generation.clone_from(&current.generation);
-                    } else if first {
-                        target.candidates.insert(
-                            0,
-                            Take {
-                                image: current.image.clone().unwrap(),
-                                generation: current.generation.clone(),
-                                crop: None,
-                                framing: None,
-                            },
-                        );
-                    } else {
-                        target.candidates.insert(0, current.candidates[0].clone())
-                    }
+                if let Step::Page(old) = step {
+                    merge(old);
                 }
             }
         }

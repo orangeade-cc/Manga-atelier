@@ -54,6 +54,9 @@ pub(super) struct Tools {
     proof: Option<Proof>,
     framing_draft: Option<[f64; 3]>,
     pub mode: Mode,
+    review_cache: Option<(u64, Vec<Option<ReviewState>>)>,
+    pub(super) show_take: bool,
+    pub(super) take_detail: Option<(String, String, manga_core::Generation)>,
     frame_drag: Option<FrameDrag>,
     pub pan_image: bool,
     pub anchor_drag: Option<(usize, usize, usize, [f64; 2])>,
@@ -69,7 +72,7 @@ pub(super) struct Tools {
     first: usize,
     strips: std::collections::HashMap<(String, String), Vec<String>>,
     strip_target: Option<(String, String)>,
-    composite: bool,
+    pub(super) composite: bool,
     pub guide_mode: usize,
     pub guide_layer: Option<(usize, u64, usize, atelier_native_lab::Preview)>,
     #[cfg(test)]
@@ -95,6 +98,9 @@ impl Default for Tools {
     fn default() -> Self {
         Self {
             mode: Mode::Edit,
+            review_cache: None,
+            show_take: false,
+            take_detail: None,
             proof: None,
             framing_draft: None,
             frame_drag: None,
@@ -190,6 +196,81 @@ impl Tools {
         ed.choose(order[new] - 1)
     }
 
+    pub(super) fn take_info(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, studio: &mut Studio) {
+        if std::mem::take(&mut self.show_take) {
+            ui.open_dialog("take-info");
+        }
+        let Some((page, id, g)) = &self.take_detail else {
+            return;
+        };
+        let height = (ui.window_size().1 - 230.).clamp(210., 490.);
+        ui.dialog("take-info").w(540).children(|ui| {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.heading("生成记录");
+                ui.text("").w_fill();
+                if mini(ui, "关闭", Icon::Close, false) {
+                    ui.close_dialog("take-info");
+                }
+            });
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text(library::model_name(&g.model)).font_semibold();
+                ui.text(format!(
+                    "{} × {}   ·   {} 步   ·   CFG {}",
+                    g.width, g.height, g.steps, g.scale
+                ))
+                .muted();
+                ui.text("").w_fill();
+                ui.text(format!("Seed {}", g.seed));
+                ui.copy_button(g.seed.to_string());
+            });
+            ui.text(format!(
+                "{}   ·   Rescale {:.2}",
+                g.sampler,
+                g.cfg_rescale.unwrap_or_default()
+            ))
+            .muted();
+            ui.scroll().w_fill().h(height).gap(9).children(|ui| {
+                let mut row = |title: &str, value: &str| {
+                    if value.is_empty() {
+                        return;
+                    }
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.text(title).font_semibold().w_fill();
+                        ui.copy_button(value);
+                    });
+                    ui.text(value).text_size(13);
+                };
+                row("画面描述", &g.local_prompt);
+                row("局部负面词", &g.local_negative);
+                for a in &g.anchors {
+                    row(&a.role.name, &a.role.prompt);
+                    row("角色负面词", &a.role.negative);
+                }
+                row("完整正词", &g.prompt);
+                row("完整负词", &g.negative);
+            });
+            let active = ed.page().id == *page && ed.panel().is_some_and(|f| f.id == *id);
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text("").w_fill();
+                if ui
+                    .button("恢复画面描述与局部负词")
+                    .icon(Icon::Undo)
+                    .disabled(!active)
+                    .clicked()
+                {
+                    ed.frame_edit(|p| {
+                        p.prompt = g.local_prompt.clone();
+                        p.negative = g.local_negative.clone();
+                    });
+                    studio.changed(ed, false);
+                    ui.close_dialog("take-info");
+                }
+            });
+        });
+        if !ui.is_dialog_open("take-info") {
+            self.take_detail = None;
+        }
+    }
     pub fn tick(&mut self, ui: &mut Ui<'_>) {
         if let Some(rx) = &self.progress {
             let done = loop {
@@ -783,6 +864,7 @@ impl Tools {
     pub fn switch(&mut self, ed: &mut Editor, m: Mode) {
         ed.end_drag();
         self.mode = m;
+        self.review_cache = None;
         self.frame_drag = None;
         self.image_drag = None;
         self.framing_draft = None;
@@ -892,24 +974,73 @@ impl Tools {
                             ed.review(ReviewState::Passed)
                         }
                     });
-                    let issues: Vec<_> = ed
-                        .source
-                        .book
-                        .pages
+                    if self
+                        .review_cache
+                        .as_ref()
+                        .is_none_or(|(generation, _)| *generation != ed.generation)
+                    {
+                        self.review_cache = Some((
+                            ed.generation,
+                            ed.source.book.pages.iter().map(paint::status).collect(),
+                        ));
+                    }
+                    let states = &self.review_cache.as_ref().unwrap().1;
+                    let total = states.len();
+                    let passed = states
+                        .iter()
+                        .filter(|r| **r == Some(ReviewState::Passed))
+                        .count();
+                    let issues = states
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| {
-                            p.review
-                                .as_ref()
-                                .is_some_and(|r| r.state == ReviewState::Rework)
-                        })
-                        .map(|(i, p)| (i, format!("{:02}    {}", i + 1, p.title)))
-                        .collect();
+                        .filter(|(_, r)| **r == Some(ReviewState::Rework))
+                        .map(|(i, _)| i)
+                        .collect::<Vec<_>>();
+                    let left = total - passed - issues.len();
+                    let surface = ui.theme().surface;
+                    ui.column()
+                        .w_fill()
+                        .p(11)
+                        .gap(9)
+                        .bg(surface)
+                        .rounded_lg()
+                        .children(|ui| {
+                            ui.row().w_fill().items_center().children(|ui| {
+                                ui.text("整话复查").font_semibold().w_fill();
+                                ui.text(format!("已通过  {passed} / {total}")).muted();
+                            });
+                            ui.progress(passed as f64 / total.max(1) as f64).w_fill();
+                            ui.row().w_fill().gap(6).children(|ui| {
+                                for (title, rework, n) in
+                                    [("未检查", false, left), ("待返修", true, issues.len())]
+                                {
+                                    if ui
+                                        .button(format!("{title}  {n}"))
+                                        .icon(Icon::ChevronRight)
+                                        .small()
+                                        .disabled(n == 0)
+                                        .w_fill()
+                                        .clicked()
+                                        && let Some(i) = (1..=total)
+                                            .map(|d| (ed.view.index + d) % total)
+                                            .find(|&i| {
+                                                if rework {
+                                                    states[i] == Some(ReviewState::Rework)
+                                                } else {
+                                                    states[i].is_none()
+                                                }
+                                            })
+                                    {
+                                        ed.navigate(Action::Goto(i));
+                                    }
+                                }
+                            });
+                        });
                     if !issues.is_empty() {
-                        ui.text(format!("待返修   {}", issues.len()))
-                            .font_semibold();
-                        for (i, label) in issues {
-                            if ui.button(label).w_fill().clicked() {
+                        ui.text("返修页").font_semibold();
+                        for i in issues {
+                            let label = format!("P{:02}   {}", i + 1, ed.source.page(i).title);
+                            if ui.button(label).w_fill().small().clicked() {
                                 ed.navigate(Action::Goto(i));
                             }
                         }
@@ -972,6 +1103,13 @@ fn words(
     ui.key(key, |ui| {
         let r = ui.textarea(value).w_fill().h(height).response();
         *input |= r.focused();
+        if slot == 1 {
+            studio.prompt_rect = Some(r.rect());
+            if std::mem::take(&mut studio.prompt_focus) {
+                ui.focus(&r);
+                *input = true;
+            }
+        }
         studio.hints[slot].show(ui, value, &studio.prefs, model, &r);
     });
 }
@@ -1136,7 +1274,22 @@ fn actor_inspector(
         studio.role = k.min(count.saturating_sub(2));
         studio.changed(ed, false)
     } else if actor != *a {
-        ed.change(|p| p.panels[j].anchors[k] = actor);
+        let field = if actor.role.name != a.role.name {
+            "name"
+        } else if actor.role.prompt != a.role.prompt {
+            "prompt"
+        } else if actor.role.negative != a.role.negative {
+            "negative"
+        } else {
+            ""
+        };
+        if field.is_empty() {
+            ed.change(|p| p.panels[j].anchors[k] = actor)
+        } else {
+            ed.prompt_change(format!("anchor:{}:{}:{field}", panel.id, a.id), |p| {
+                p.panels[j].anchors[k] = actor
+            })
+        }
         studio.changed(ed, false)
     }
 }
@@ -1296,7 +1449,7 @@ fn frames(
                 56,
             );
             if value != *scene {
-                ed.change(|p| p.scene = value);
+                ed.prompt_change("scene".into(), |p| p.scene = value);
                 studio.changed(ed, true)
             }
         }
@@ -1314,7 +1467,7 @@ fn frames(
                 52,
             );
             if value != ed.page().scene_negative {
-                ed.change(|p| p.scene_negative = value);
+                ed.prompt_change("scene-neg".into(), |p| p.scene_negative = value);
                 studio.changed(ed, true)
             }
         }
@@ -1359,7 +1512,7 @@ fn frames(
                 if whole { 62 } else { 82 },
             );
             if value != f.prompt {
-                ed.frame_edit(|t| t.prompt = value);
+                ed.panel_prompt(false, value);
                 studio.changed(ed, false)
             }
             if tools.negatives[1] {
@@ -1381,7 +1534,7 @@ fn frames(
                     54,
                 );
                 if v != f.negative {
-                    ed.frame_edit(|t| t.negative = v);
+                    ed.panel_prompt(true, v);
                     studio.changed(ed, false)
                 }
             }
@@ -1442,7 +1595,7 @@ fn frames(
                     64,
                 );
                 if v != local.prompt {
-                    ed.change(|p| p.panels[k].prompt = v);
+                    ed.prompt_change(format!("local:{}", local.id), |p| p.panels[k].prompt = v);
                     studio.changed(ed, true)
                 }
                 if tools.negatives[2] {
@@ -1459,7 +1612,9 @@ fn frames(
                         52,
                     );
                     if neg != local.negative {
-                        ed.change(|p| p.panels[k].negative = neg);
+                        ed.prompt_change(format!("local-neg:{}", local.id), |p| {
+                            p.panels[k].negative = neg
+                        });
                         studio.changed(ed, true)
                     }
                 }
@@ -1540,12 +1695,15 @@ fn frames(
             g.steps
         ))
         .muted();
-        if ui.button("恢复这张图的提示词").clicked() {
-            ed.frame_edit(|t| {
-                t.prompt = g.local_prompt.clone();
-                t.negative = g.local_negative.clone()
-            });
-            studio.changed(ed, false)
+        if ui
+            .button("查看采用稿生成记录")
+            .icon(Icon::Eye)
+            .small()
+            .w_fill()
+            .clicked()
+        {
+            tools.take_detail = Some((ed.page().id.clone(), f.id.clone(), g.clone()));
+            tools.show_take = true;
         }
     }
     if ui
@@ -1688,6 +1846,18 @@ pub(super) fn candidates(
                         tools.candidate_point = Some((b.x + b.w / 2., b.y + b.h / 2.));
                     }
                     ui.context_menu(&response).children(|ui| {
+                        let record = if k == 0 {
+                            f.generation.as_ref()
+                        } else {
+                            f.candidates[k - 1].generation.as_ref()
+                        };
+                        if let Some(g) = record
+                            && ui.menu_item("查看生成记录").icon(Icon::Eye).clicked()
+                        {
+                            tools.take_detail =
+                                Some((ed.page().id.clone(), f.id.clone(), g.clone()));
+                            tools.show_take = true;
+                        }
                         if ui.menu_item("复制图片").icon(Icon::Files).clicked() {
                             copied = super::context::copy_asset(ui, ed, name, crop);
                         }

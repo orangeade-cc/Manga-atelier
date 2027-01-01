@@ -37,6 +37,33 @@ impl Studio {
         });
         self.log.truncate(80);
     }
+    pub fn page_states(&self, ed: &mut Editor) {
+        let states = &mut ed.view.job_states;
+        states.clear();
+        let mut seen = std::collections::HashSet::new();
+        for r in &self.log {
+            if !seen.insert((&r.page, &r.id)) {
+                continue;
+            }
+            if r.error.is_some() {
+                states.insert(r.page.clone(), ("失败", 0xd04a34));
+            } else {
+                states.entry(r.page.clone()).or_insert(("已出图", 0x16805b));
+            }
+        }
+        for j in &self.queue {
+            states.insert(j.page.clone(), ("排队中", 0x637698));
+        }
+        for (id, _) in &self.paused {
+            states.insert(id.clone(), ("待同步", 0xc17112));
+        }
+        for j in &self.confirm {
+            states.insert(j.page.clone(), ("待确认", 0xc17112));
+        }
+        if let Some(j) = &self.running {
+            states.insert(j.page.clone(), ("生成中", 0x1475df));
+        }
+    }
     pub fn queue_view(&mut self, ed: &mut Editor, ui: &mut Ui<'_>) {
         let surface = ui.theme().surface;
         let accent = ui.theme().accent;

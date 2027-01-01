@@ -31,6 +31,7 @@ pub struct View {
     pub dark: bool,
     pub overview: bool,
     pub rows: usize,
+    pub job_states: std::collections::HashMap<String, (&'static str, u32)>,
     pub rail_start: Option<usize>,
     pub rail: f32,
     pub columns: usize,
@@ -105,6 +106,7 @@ impl Default for View {
             dark: false,
             overview: false,
             rows: 5,
+            job_states: Default::default(),
             rail_start: None,
             rail: 158.,
             columns: 4,
@@ -395,7 +397,13 @@ impl View {
                 self.text(tx, ty + 21., 13., if j == i { BLUE } else { INK }, label);
             }
             if backend.is_none() {
-                if let Some(status) = crate::paint::status(page) {
+                if let Some(&(label, color)) = self.job_states.get(&page.id) {
+                    if details {
+                        self.text(tx, ty + 43., 12., color, label);
+                    } else {
+                        self.rect(Box2(tx + 2., ty + 20., 8., 8.), color, 4.);
+                    }
+                } else if let Some(status) = crate::paint::status(page) {
                     let pass = status == manga_core::ReviewState::Passed;
                     self.text(
                         tx,
