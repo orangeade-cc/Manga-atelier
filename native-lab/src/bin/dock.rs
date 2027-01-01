@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Dock {
     pub open: bool,
+    pub images: std::collections::HashMap<String, cpui::Bitmap>,
     split: Option<bool>,
     drag: Option<(f32, f32)>,
 }
@@ -61,22 +62,10 @@ impl Window {
         }
         let ed = &mut self.ed;
         let page = ed.page();
-        let mut ids = if page.whole {
-            vec![]
-        } else {
-            page.stack.clone()
-        };
-        for id in page
-            .panels
-            .iter()
-            .filter(|_| !page.whole)
-            .map(|v| &v.id)
-            .chain(page.bubbles.iter().map(|v| &v.id))
-        {
-            if !ids.contains(id) {
-                ids.push(id.clone())
-            }
-        }
+        let ids: Vec<_> = atelier_native_lab::letters::stack(page)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let width = 270.;
         let height = (56. + ids.len() as f32 * 35.).clamp(95., (h - 118.).clamp(95., 440.));
         let (mut x, mut y) = self
@@ -177,6 +166,32 @@ impl Window {
                             } else {
                                 continue;
                             };
+                            let asset = if let Some(i) = bubble {
+                                page.bubbles[i].sticker.as_ref().map(|n| (n, None))
+                            } else {
+                                frame.and_then(|i| {
+                                    page.panels[i]
+                                        .image
+                                        .as_ref()
+                                        .map(|n| (n, page.panels[i].crop))
+                                })
+                            };
+                            let thumb = asset.and_then(|(name, crop)| {
+                                let key = format!("{name}:{crop:?}");
+                                if self.dock.images.len() < 48
+                                    && !self.dock.images.contains_key(&key)
+                                    && let Some(img) =
+                                        atelier_native_lab::thumbnail(&ed.root, name, crop)
+                                    && let Some(bitmap) = cpui::Bitmap::from_rgba(
+                                        img.width(),
+                                        img.height(),
+                                        img.into_raw(),
+                                    )
+                                {
+                                    self.dock.images.insert(key.clone(), bitmap);
+                                }
+                                self.dock.images.get(&key)
+                            });
                             let page_id = page.id.clone();
                             ui.key(id, |ui| {
                                 ui.row()
@@ -210,14 +225,16 @@ impl Window {
                                                 self.field_epoch += 1;
                                             }
                                         }
-                                        let r = ui
-                                            .button(&label)
-                                            .icon(icon)
-                                            .icon_size(15)
-                                            .small()
-                                            .ghost()
-                                            .w_fill()
-                                            .response();
+                                        let button = ui.button(&label);
+                                        let r = if let Some(img) = thumb {
+                                            button.icon(img).icon_size(24)
+                                        } else {
+                                            button.icon(icon).icon_size(15)
+                                        }
+                                        .small()
+                                        .ghost()
+                                        .w_fill()
+                                        .response();
                                         ui.drag_source(&r, || Layer(page_id.clone(), id.clone()));
                                         if r.clicked() && !hidden && !locked {
                                             self.studio.section = Section::Main;
@@ -266,27 +283,7 @@ impl Window {
                                             dest = Some((k, k - 1))
                                         }
                                         if let Some((old, new)) = dest {
-                                            if ed.page().whole {
-                                                let chosen = ed
-                                                    .selected
-                                                    .map(|n| ed.page().bubbles[n].id.clone());
-                                                ed.change(|p| {
-                                                    let row = p.bubbles.remove(old);
-                                                    p.bubbles.insert(new, row);
-                                                });
-                                                ed.selected = chosen.and_then(|id| {
-                                                    ed.page()
-                                                        .bubbles
-                                                        .iter()
-                                                        .position(|b| b.id == id)
-                                                });
-                                                return;
-                                            }
-                                            ed.change(|p| {
-                                                p.stack = ids.clone();
-                                                let layer = p.stack.remove(old);
-                                                p.stack.insert(new, layer);
-                                            });
+                                            ed.place_layer(&ids[old], new);
                                         }
                                     });
                             });

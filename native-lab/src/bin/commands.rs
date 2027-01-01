@@ -44,6 +44,12 @@ fn shortcut(text: &str) -> Option<Shortcut> {
         Some(key) => (true, key),
         None => (false, text),
     };
+    let (shift, key) = key
+        .strip_prefix("Shift+")
+        .map_or((false, key), |k| (true, k));
+    if shift && ctrl && key == "P" {
+        return None;
+    }
     if key.len() != 1 {
         return None;
     }
@@ -51,38 +57,93 @@ fn shortcut(text: &str) -> Option<Shortcut> {
     if !c.is_ascii_alphanumeric() || ctrl && "sdzxycv".contains(c) {
         return None;
     }
-    Some(if ctrl {
+    let s = if ctrl {
         Shortcut::command(c)
     } else {
         Shortcut::new(c)
-    })
+    };
+    Some(if shift { s.shift() } else { s })
 }
-pub(super) fn preferences(p: &mut Preferences, ui: &mut Ui<'_>) -> bool {
+#[derive(Default)]
+pub(super) struct Recorder {
+    current: Option<&'static str>,
+    filter: String,
+    message: String,
+}
+pub(super) fn preferences(p: &mut Preferences, ui: &mut Ui<'_>, rec: &mut Recorder) -> bool {
     let mut changed = false;
-    if ui.button("恢复默认快捷键").small().ghost().clicked() {
-        p.bindings.clear();
-        changed = true;
-    }
-    for &(id, title, _, _) in ACTIONS {
-        let key = binding(p, id);
-        let mut pick = key.to_owned();
-        let mut opts = vec![(String::new(), "未分配".to_owned())];
-        for prefix in ["", "Ctrl+"] {
-            for c in ('A'..='Z').chain('0'..='9') {
-                let v = format!("{prefix}{c}");
-                if shortcut(&v).is_some()
-                    && !ACTIONS
-                        .iter()
-                        .any(|(other, ..)| *other != id && binding(p, other) == v)
-                {
-                    opts.push((v.clone(), v));
-                }
-            }
+    ui.row().gap(8).w_fill().items_center().children(|ui| {
+        ui.text_input(&mut rec.filter)
+            .placeholder("搜索命令或快捷键")
+            .clearable()
+            .w_fill();
+        if ui.button("恢复默认").small().ghost().clicked() {
+            p.bindings.clear();
+            changed = true;
+            *rec = Recorder::default();
         }
-        ui.row().w_fill().items_center().children(|ui| {
+    });
+    if let Some(id) = rec.current {
+        let captured = ["", "Ctrl+", "Shift+", "Ctrl+Shift+"]
+            .into_iter()
+            .find_map(|prefix| {
+                ('A'..='Z')
+                    .chain('0'..='9')
+                    .map(|c| format!("{prefix}{c}"))
+                    .find(|v| shortcut(v).is_some_and(|k| ui.input().shortcuts.contains(&k)))
+            });
+        if let Some(value) = captured {
+            if let Some((_, name, _, _)) = ACTIONS
+                .iter()
+                .find(|(other, ..)| *other != id && binding(p, other) == value)
+            {
+                rec.message = format!("{value} 已用于「{name}」");
+            } else {
+                p.bindings.insert(id.into(), value);
+                changed = true;
+                rec.current = None;
+                rec.message.clear();
+            }
+        } else if !ui.input().shortcuts.is_empty() {
+            rec.message = "该按键保留或暂不支持".into();
+        }
+    }
+    if !rec.message.is_empty() {
+        ui.text(&rec.message).muted();
+    }
+    let q = rec.filter.trim().to_lowercase();
+    for &(id, title, abbr, icon) in ACTIONS {
+        let owned = binding(p, id).to_owned();
+        let key = owned.as_str();
+        if !format!("{title} {abbr} {key}").to_lowercase().contains(&q) {
+            continue;
+        }
+        let active = rec.current == Some(id);
+        let label = if active {
+            "按下快捷键…"
+        } else if key.is_empty() {
+            "未分配"
+        } else {
+            key
+        };
+        ui.row().w_fill().items_center().gap(9).children(|ui| {
+            ui.icon(icon).size(16);
             ui.text(title).w_fill();
-            if ui.select(&mut pick, &opts).w(158).small().changed() {
-                p.bindings.insert(id.into(), pick);
+            let button = ui.button(label).w(154).small();
+            if (if active {
+                button.primary()
+            } else {
+                button.outline()
+            })
+            .clicked()
+            {
+                rec.current = if active { None } else { Some(id) };
+                rec.message.clear();
+                ui.clear_focus();
+            }
+            if mini(ui, "解除绑定", Icon::Close, key.is_empty()) {
+                p.bindings.insert(id.into(), String::new());
+                rec.current = None;
                 changed = true;
             }
         });
@@ -254,4 +315,9 @@ fn keys() {
     assert_eq!(shortcut(binding(&p, "bubble")), Some(Shortcut::new('b')));
     assert_eq!(shortcut(binding(&p, "roll")), Some(Shortcut::command('r')));
     assert_eq!(shortcut("Ctrl+S"), None);
+    assert_eq!(shortcut("Ctrl+Shift+P"), None);
+    assert_eq!(
+        shortcut("Ctrl+Shift+H"),
+        Some(Shortcut::command('h').shift())
+    );
 }

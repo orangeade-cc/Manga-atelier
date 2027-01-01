@@ -34,6 +34,7 @@ pub struct View {
     pub rail_start: Option<usize>,
     pub rail: f32,
     pub columns: usize,
+    pub prefetch: usize,
     pub visible_pages: Vec<usize>,
     pub grid_start: usize,
     pub active: usize,
@@ -107,6 +108,7 @@ impl Default for View {
             rail_start: None,
             rail: 158.,
             columns: 4,
+            prefetch: 3,
             visible_pages: vec![],
             grid_start: 0,
             active: 0,
@@ -469,7 +471,12 @@ impl View {
             let x = l + (mid - pw) * 0.5 + self.pan.0;
             let y = top + (h - top - ph) * 0.5 + self.pan.1;
             self.ops.push(Op::Pic(i, false, Box2(x, y, pw, ph), canvas));
-            for (k, f) in p.panels.iter().enumerate() {
+            let order = crate::letters::stack(p);
+            let mut frames: Vec<_> = p.panels.iter().enumerate().collect();
+            if !p.whole && !p.stack.is_empty() {
+                frames.sort_by_key(|(_, f)| order.iter().position(|v| *v == f.id));
+            }
+            for (k, f) in frames {
                 let [a, b, c, d] = f.rect.map(|v| v as f32);
                 let r = Box2(x + pw * a, y + ph * b, pw * c, ph * d);
                 let x0 = r.0.max(l);

@@ -166,7 +166,10 @@ fn worker(dir: PathBuf, rx: Receiver<Job>, tx: Sender<Finished>, epoch: Arc<Atom
 fn plan(v: &View, count: usize, direction: isize) -> Vec<Key> {
     let mut jobs = Vec::with_capacity(18);
     if !v.overview {
-        for delta in [0, direction, -direction, direction * 2] {
+        for delta in [0, direction, -direction, direction * 2]
+            .into_iter()
+            .take(1 + v.prefetch.min(3))
+        {
             if let Some(i) = v.index.checked_add_signed(delta).filter(|i| *i < count) {
                 jobs.push((i, false))
             }

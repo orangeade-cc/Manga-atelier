@@ -519,32 +519,37 @@ impl Editor {
         };
         if !tail && transform.is_none() {
             let page = self.page();
-            let mut objects = page.bubbles.iter().enumerate().collect::<Vec<_>>();
-            if !page.whole && !page.stack.is_empty() {
-                objects.sort_by_key(|(_, b)| {
-                    page.stack
+            let order = crate::letters::stack(page);
+            let px = ((x - paper.0) / paper.2) as f64;
+            let py = ((y - paper.1) / paper.3) as f64;
+            self.selected = order
+                .iter()
+                .rev()
+                .take_while(|&&id| {
+                    !page
+                        .panels
                         .iter()
-                        .position(|id| id == &b.id)
-                        .unwrap_or(usize::MAX)
+                        .any(|f| f.id == id && crate::letters::covers(f, px, py))
+                })
+                .find_map(|id| {
+                    let (id, b) = page.bubbles.iter().enumerate().find(|(_, b)| b.id == *id)?;
+                    if b.hidden || b.locked {
+                        return None;
+                    }
+                    let l = Layout::new(b);
+                    let k = paper.2 / self.page().width as f32;
+                    let dx = x - paper.0 - paper.2 * b.center[0] as f32;
+                    let dy = y - paper.1 - paper.3 * b.center[1] as f32;
+                    let (sin, cos) = b
+                        .style
+                        .as_ref()
+                        .map_or(0., |s| s.rotation as f32)
+                        .to_radians()
+                        .sin_cos();
+                    ((dx * cos + dy * sin).abs() <= l.rx * k
+                        && (dy * cos - dx * sin).abs() <= l.ry * k)
+                        .then_some(id)
                 });
-            }
-            self.selected = objects.into_iter().rev().find_map(|(id, b)| {
-                if b.hidden || b.locked {
-                    return None;
-                }
-                let l = Layout::new(b);
-                let k = paper.2 / self.page().width as f32;
-                let dx = x - paper.0 - paper.2 * b.center[0] as f32;
-                let dy = y - paper.1 - paper.3 * b.center[1] as f32;
-                let (sin, cos) = b
-                    .style
-                    .as_ref()
-                    .map_or(0., |s| s.rotation as f32)
-                    .to_radians()
-                    .sin_cos();
-                ((dx * cos + dy * sin).abs() <= l.rx * k && (dy * cos - dx * sin).abs() <= l.ry * k)
-                    .then_some(id)
-            });
         }
         let Some(id) = self.selected else {
             self.group.clear();
@@ -665,6 +670,34 @@ impl Editor {
         if let Some(d) = self.drag.take() {
             self.changed(d.before, false)
         }
+    }
+    pub fn place_layer(&mut self, id: &str, index: usize) {
+        let mut order: Vec<_> = crate::letters::stack(self.page())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let Some(old) = order.iter().position(|key| key == id) else {
+            return;
+        };
+        if index >= order.len() || index == old {
+            return;
+        }
+        let item = order.remove(old);
+        order.insert(index, item);
+        self.change(|p| {
+            if p.whole {
+                let mut panels = p
+                    .stack
+                    .iter()
+                    .filter(|key| p.panels.iter().any(|f| &f.id == *key))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                panels.extend(order);
+                p.stack = panels;
+            } else {
+                p.stack = order;
+            }
+        });
     }
     pub fn change(&mut self, f: impl FnOnce(&mut Page)) {
         self.end_drag();

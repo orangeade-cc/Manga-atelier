@@ -25,13 +25,17 @@ pub(super) fn palette(dark: bool) -> Theme {
         ..base.with_accent(pair(0x056ed5, 0x1267be))
     }
 }
-pub(super) fn theme(ui: &mut Ui<'_>, dark: bool) {
-    let t = palette(dark);
-    if ui.theme() != t {
-        ui.set_theme(t)
-    }
+pub(super) fn theme(ui: &mut Ui<'_>, prefs: &studio::Preferences) -> bool {
+    ui.set_themes(palette(false), palette(true));
+    ui.set_appearance(if prefs.system_theme {
+        cpui::Appearance::System
+    } else if prefs.dark {
+        cpui::Appearance::Dark
+    } else {
+        cpui::Appearance::Light
+    });
+    ui.theme().background == palette(true).background
 }
-
 fn tool(ui: &mut Ui<'_>, label: &str, icon: Icon) -> bool {
     ui.button(label)
         .ghost()
@@ -324,21 +328,83 @@ impl Window {
             && matches!(self.tools.mode, Mode::Edit | Mode::Draw)
             && !self.ed.view.overview
         {
+            let bg = ui.theme().surface;
             ui.row()
                 .w_fill()
-                .px(14)
-                .h(40)
+                .px(10)
+                .h(46)
+                .gap(3)
+                .bg(bg)
                 .items_center()
                 .children(|ui| {
-                    let mut draw = self.tools.mode == Mode::Draw;
-                    if ui.segmented(&mut draw).w_fill().children(|g| {
-                        g.item(false, "气泡与文字").icon(Icon::Callout);
-                        g.item(true, "手绘").icon(Icon::Brush);
-                    }) {
-                        self.tools
-                            .switch(&mut self.ed, if draw { Mode::Draw } else { Mode::Edit })
+                    for (label, icon, id) in [
+                        ("选择", Icon::Move, "select"),
+                        ("气泡", Icon::Callout, "bubble"),
+                        ("文字", Icon::Type, "text"),
+                        ("画笔", Icon::Brush, "pen"),
+                        ("贴图", Icon::Image, "sticker"),
+                    ] {
+                        let selected = if self.tools.mode == Mode::Draw {
+                            "pen"
+                        } else {
+                            self.ed
+                                .selected
+                                .and_then(|i| self.ed.page().bubbles.get(i))
+                                .map_or("select", |b| {
+                                    if b.sticker.is_some() {
+                                        "sticker"
+                                    } else if b
+                                        .style
+                                        .as_ref()
+                                        .is_some_and(|s| s.shape == manga_core::Shape::Text)
+                                    {
+                                        "text"
+                                    } else {
+                                        "bubble"
+                                    }
+                                })
+                        };
+                        let button = ui
+                            .button(label)
+                            .small()
+                            .icon(icon)
+                            .icon_size(15)
+                            .icon_gap(3)
+                            .w_fill();
+                        let button = if side < 345. {
+                            button.icon_only().tooltip(label)
+                        } else {
+                            button
+                        };
+                        if (if selected == id {
+                            button.primary()
+                        } else {
+                            button.ghost()
+                        })
+                        .clicked()
+                        {
+                            match id {
+                                "select" => {
+                                    self.tools.switch(&mut self.ed, Mode::Edit);
+                                    self.ed.selected = None;
+                                    self.ed.group.clear();
+                                }
+                                "sticker" => ui.show_file_dialog(
+                                    "sticker",
+                                    cpui::FileDialog::open_file()
+                                        .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
+                                ),
+                                _ => self.run_action(id, ui),
+                            }
+                        }
                     }
                 });
+            if let Some(path) = ui.file_dialog_result("sticker").and_then(|v| v.first()) {
+                self.tools.switch(&mut self.ed, Mode::Edit);
+                if let Err(e) = self.ed.sticker(path) {
+                    self.ed.error = e;
+                }
+            }
         }
     }
 }

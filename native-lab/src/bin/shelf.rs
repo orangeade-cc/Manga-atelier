@@ -117,7 +117,7 @@ impl Shelf {
         cover
     }
     fn home(&mut self, ui: &mut Ui<'_>) {
-        super::appearance::theme(ui, self.prefs.dark);
+        super::appearance::theme(ui, &self.prefs);
         let rail = ui.theme().muted;
         let cols = ((ui.window_size().0 - 264.) / 174.).floor().max(1.) as usize;
         let mut next = None;

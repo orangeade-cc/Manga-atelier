@@ -67,11 +67,9 @@ impl Window {
             || self.studio.section != Section::Main
             || ui.is_dialog_open("preferences")
         {
-            self.inline = None;
             return;
         }
         let Some(i) = self.ed.selected else {
-            self.inline = None;
             return;
         };
         let Some(b) = self.ed.page().bubbles.get(i).cloned() else {
@@ -83,24 +81,13 @@ impl Window {
         let Some((_, clip)) = self.ed.view.paper() else {
             return;
         };
-        let key = (self.ed.page().id.clone(), b.id.clone());
-        if self.inline.as_ref() != Some(&key) {
-            self.inline = None
-        }
-        if self.ed.group.len() > 1 {
+        if self.inline.is_some() || self.ed.group.len() > 1 {
             return;
         }
-        let editing = self.inline.is_some();
         let sticker = b.sticker.is_some();
-        let width = if editing {
-            242.
-        } else if sticker {
-            146.
-        } else {
-            236.
-        };
-        let height = if editing { 124. } else { 38. };
-        let (x, y) = position(bounds, clip, tail, (width, height), editing);
+        let width = if sticker { 146. } else { 236. };
+        let height = 38.;
+        let (x, y) = position(bounds, clip, tail, (width, height), false);
         let fill = ui.theme().surface;
         ui.overlay(cpui::Place::At(x, y))
             .w(width)
@@ -111,24 +98,6 @@ impl Window {
             .p(5)
             .gap(4)
             .children(|ui| {
-                if editing {
-                    let mut value = b.text.clone();
-                    let response = ui.textarea(&mut value).h(79).w_fill().response();
-                    ui.focus_on_open(&response);
-                    self.input = true;
-                    if value != b.text {
-                        self.ed.edit(true, |v| v.text = value);
-                    }
-                    if ui.button("完成").small().w_fill().primary().clicked()
-                        || (ui.input().command && ui.key_pressed(Key::Enter))
-                    {
-                        self.inline = None;
-                        self.input = false;
-                        ui.clear_focus();
-                        self.field_epoch += 1;
-                    }
-                    return;
-                }
                 ui.row()
                     .w_fill()
                     .h_fill()
@@ -136,7 +105,7 @@ impl Window {
                     .items_center()
                     .children(|ui| {
                         if !sticker && mini(ui, "编辑台词", Icon::Font, false) {
-                            self.inline = Some(key);
+                            self.begin_type(None);
                             ui.request_repaint();
                         }
                         for (label, step) in [("A−", -1), ("A+", 1)] {

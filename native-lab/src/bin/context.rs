@@ -38,28 +38,7 @@ impl Window {
                     self.ed.duplicate();
                     self.field_epoch += 1
                 }
-                if ui.menu_item("置于顶层").icon(Icon::Layers).clicked() {
-                    self.ed.change(|p| {
-                        if p.stack.is_empty() || p.whole {
-                            let value = p.bubbles.remove(k);
-                            p.bubbles.push(value);
-                        } else {
-                            for id in p
-                                .panels
-                                .iter()
-                                .map(|f| &f.id)
-                                .chain(p.bubbles.iter().map(|b| &b.id))
-                            {
-                                if !p.stack.contains(id) {
-                                    p.stack.push(id.clone())
-                                }
-                            }
-                            p.stack.retain(|id| id != &b.id);
-                            p.stack.push(b.id.clone())
-                        }
-                    });
-                    self.ed.selected = self.ed.page().bubbles.iter().position(|v| v.id == b.id);
-                }
+                layer_menu(ui, &mut self.ed, &b.id);
                 if ui.menu_item("锁定").clicked() {
                     self.ed.change(|p| p.bubbles[k].locked = true);
                     self.ed.selected = None
@@ -88,6 +67,11 @@ impl Window {
                         cpui::FileDialog::open_file()
                             .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
                     );
+                }
+                if !self.ed.page().whole
+                    && let Some(id) = self.ed.panel().map(|f| f.id.clone())
+                {
+                    layer_menu(ui, &mut self.ed, &id);
                 }
                 let missing = self.ed.panel().is_none_or(|f| f.image.is_none());
                 if ui
@@ -196,4 +180,27 @@ pub(super) fn page_menu(
         _ => {}
     }
     true
+}
+
+fn layer_menu(ui: &mut Ui<'_>, ed: &mut Editor, id: &str) {
+    let ids = atelier_native_lab::letters::stack(ed.page());
+    let Some(k) = ids.iter().position(|s| *s == id) else {
+        return;
+    };
+    let last = ids.len() - 1;
+    for (name, target, icon) in [
+        ("置于顶层", last, Icon::Layers),
+        ("上移一层", (k + 1).min(last), Icon::ChevronUp),
+        ("下移一层", k.saturating_sub(1), Icon::ChevronDown),
+        ("置于底层", 0, Icon::Layers),
+    ] {
+        if ui
+            .menu_item(name)
+            .icon(icon)
+            .disabled(k == target)
+            .clicked()
+        {
+            ed.place_layer(id, target);
+        }
+    }
 }

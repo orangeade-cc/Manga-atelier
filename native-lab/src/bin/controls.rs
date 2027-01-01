@@ -38,7 +38,7 @@ pub(super) struct Tools {
     pub open: Option<PathBuf>,
     size: u16,
     erase: bool,
-    color: usize,
+    color: String,
     line: Option<Stroke>,
     pub preview: Option<atelier_native_lab::Preview>,
     last: Option<(usize, u64, Mode)>,
@@ -77,7 +77,7 @@ impl Default for Tools {
             open: None,
             size: 42,
             erase: false,
-            color: 0,
+            color: COLORS[0].to_string(),
             line: None,
             preview: None,
             last: None,
@@ -90,6 +90,10 @@ impl Default for Tools {
     }
 }
 impl Tools {
+    pub(super) fn clear_thumbs(&mut self) {
+        self.thumbs.clear();
+        self.guide_layer = None;
+    }
     // The storage layer moves the adopted take to the front. Keep its visual slot.
     pub(super) fn strip(&mut self, ed: &Editor) -> Vec<usize> {
         let Some(f) = ed.panel() else { return vec![] };
@@ -441,7 +445,7 @@ impl Tools {
                     size: self.size as f64,
                     points: vec![],
                     erase: self.erase,
-                    color: (!ed.mask_mode).then(|| COLORS[self.color].into()),
+                    color: (!ed.mask_mode).then(|| self.color.clone()),
                 });
                 let pt = [((x - b.0) / b.2) as f64, ((y - b.1) / b.3) as f64];
                 if s.points.last() != Some(&pt) {
@@ -664,42 +668,117 @@ impl Tools {
             Mode::Frames => frames(ui, ed, input, epoch, self, studio),
             Mode::Export => self.output(ed, ui, studio),
             Mode::Draw | Mode::Mask => {
-                ui.row().gap(6).w_fill().children(|ui| {
-                    for (label, on) in [("画笔", false), ("橡皮", true)] {
-                        let b = ui.button(label).w_fill();
-                        if (if self.erase == on { b.primary() } else { b }).clicked() {
-                            self.erase = on
+                ui.segmented(&mut self.erase).w_fill().children(|g| {
+                    g.item(false, "画笔").icon(Icon::Brush);
+                    g.item(true, "橡皮").icon(Icon::Eraser);
+                });
+                let fill = ui.theme().surface;
+                ui.column()
+                    .w_fill()
+                    .bg(fill)
+                    .rounded_lg()
+                    .p(12)
+                    .gap(9)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.text("笔刷大小").font_semibold().w_fill();
+                            ui.text(format!("{} px", self.size));
+                        });
+                        ui.slider(&mut self.size, 2..=300).w_fill();
+                        ui.row().w_fill().gap(4).children(|ui| {
+                            for n in [8, 16, 32, 64, 128] {
+                                if ui.button(n).small().w_fill().clicked() {
+                                    self.size = n;
+                                }
+                            }
+                        });
+                        if ed.mask_mode {
+                            let mut grid = ed.page().grid.unwrap_or(14);
+                            ui.row().w_fill().items_center().children(|ui| {
+                                ui.text("马赛克格宽").w_fill();
+                                if mini(ui, "减小格宽", Icon::Minus, grid <= 2) {
+                                    grid -= 1;
+                                }
+                                ui.text(format!("{grid} px"));
+                                if mini(ui, "增大格宽", Icon::Plus, grid >= 256) {
+                                    grid += 1;
+                                }
+                                if mini(ui, "恢复 14 px", Icon::Undo, false) {
+                                    grid = 14;
+                                }
+                            });
+                            ui.slider(&mut grid, 2..=256).w_fill();
+                            if grid != ed.page().grid.unwrap_or(14) {
+                                ed.change(|p| p.grid = Some(grid));
+                            }
+                        } else {
+                            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                                super::typeset::swatch(ui, "笔色", &mut self.color);
+                                ui.text("").w_fill();
+                                if mini(ui, "恢复墨色", Icon::Undo, false) {
+                                    self.color = COLORS[0].to_owned();
+                                }
+                            });
+                        }
+                    });
+                if ed.mask_mode {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(format!("第 {} 页", ed.view.index + 1))
+                            .font_semibold()
+                            .w_fill();
+                        ui.text(match paint::status(ed.page()) {
+                            Some(ReviewState::Passed) => "已通过",
+                            Some(ReviewState::Rework) => "待返修",
+                            None => "未检查",
+                        })
+                        .muted();
+                    });
+                    ui.row().w_fill().gap(7).children(|ui| {
+                        if ui.button("标记返修").outline().clicked() {
+                            ed.review(ReviewState::Rework)
+                        }
+                        if ui
+                            .button("通过并继续")
+                            .icon(Icon::Check)
+                            .primary()
+                            .w_fill()
+                            .clicked()
+                        {
+                            ed.review(ReviewState::Passed)
+                        }
+                    });
+                    let issues: Vec<_> = ed
+                        .source
+                        .book
+                        .pages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| {
+                            p.review
+                                .as_ref()
+                                .is_some_and(|r| r.state == ReviewState::Rework)
+                        })
+                        .map(|(i, p)| (i, format!("{:02}    {}", i + 1, p.title)))
+                        .collect();
+                    if !issues.is_empty() {
+                        ui.text(format!("待返修   {}", issues.len()))
+                            .font_semibold();
+                        for (i, label) in issues {
+                            if ui.button(label).w_fill().clicked() {
+                                ed.navigate(Action::Goto(i));
+                            }
                         }
                     }
-                });
-                ui.text(format!("笔径    {} px", self.size));
-                ui.slider(&mut self.size, 2..=300).w_fill();
-                if ed.mask_mode {
-                    let mut grid = ed.page().grid.unwrap_or(14);
-                    ui.text(format!("格宽    {grid} px"));
-                    ui.slider(&mut grid, 2..=256).w_fill();
-                    if grid != ed.page().grid.unwrap_or(14) {
-                        ed.change(|p| p.grid = Some(grid))
-                    }
-                    ui.text(match paint::status(ed.page()) {
-                        Some(ReviewState::Passed) => "已通过",
-                        Some(ReviewState::Rework) => "待返修",
-                        None => "未检查",
-                    })
-                    .muted();
-                    if ui.button("通过，下一张").primary().w_fill().clicked() {
-                        ed.review(ReviewState::Passed)
-                    }
-                    if ui.button("标记返修").w_fill().clicked() {
-                        ed.review(ReviewState::Rework)
-                    }
                 } else {
-                    ui.row().w_fill().gap(5).children(|ui| {
-                        for (i, label) in ["黑", "白", "红", "蓝"].iter().enumerate() {
-                            let b = ui.button(*label).w_fill();
-                            if (if i == self.color { b.primary() } else { b }).clicked() {
-                                self.color = i
-                            }
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(format!("本页笔迹    {}", ed.page().ink.len()))
+                            .muted()
+                            .w_fill();
+                        if mini(ui, "撤销", Icon::Undo, false) {
+                            ed.undo(false);
+                        }
+                        if mini(ui, "重做", Icon::Redo, false) {
+                            ed.undo(true);
                         }
                     });
                 }

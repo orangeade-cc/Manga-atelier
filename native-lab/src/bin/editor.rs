@@ -14,6 +14,7 @@ mod shelf;
 mod spec;
 mod studio;
 mod tags;
+mod typeset;
 use atelier_native_lab::{editor::Editor, letters::default_style, scene::*, stream::Stream};
 use controls::{Mode, Tools};
 use cpui::IconName as Icon;
@@ -53,6 +54,7 @@ struct Window {
     discard: bool,
     field_epoch: u64,
     action_index: usize,
+    draft: typeset::Draft,
     inline: Option<(String, String)>,
     context_target: Option<Action>,
     advanced_text: bool,
@@ -90,6 +92,7 @@ impl Window {
             discard: false,
             field_epoch: 0,
             action_index: 0,
+            draft: Default::default(),
             inline: None,
             context_target: None,
             advanced_text: false,
@@ -151,87 +154,44 @@ impl Window {
             self.input = false;
             return;
         }
-        ui.row().w_fill().items_center().gap(6).children(|ui| {
-            if ui
-                .button("贴图")
-                .icon(Icon::Image)
-                .icon_gap(3)
-                .icon_size(13)
-                .small()
-                .ghost()
-                .clicked()
-            {
-                ui.show_file_dialog(
-                    "sticker",
-                    cpui::FileDialog::open_file()
-                        .filter("图片", &["png", "jpg", "webp", "jpeg", "svg"]),
-                )
-            }
-            if let Some(path) = ui.file_dialog_result("sticker").and_then(|v| v.first())
-                && let Err(e) = ed.sticker(path)
-            {
-                ed.error = e
-            }
-            if ui
-                .button("文字")
-                .icon(Icon::Font)
-                .icon_gap(3)
-                .icon_size(13)
-                .small()
-                .ghost()
-                .clicked()
-            {
-                ed.add();
-                ed.edit(false, |b| {
-                    let s = b.style.get_or_insert_with(default_style);
-                    s.shape = manga_core::Shape::Text;
-                    s.tail = false;
-                    s.horizontal = true;
-                });
-                self.field_epoch += 1;
-            }
-            if ui
-                .button("气泡")
-                .icon(Icon::Plus)
-                .icon_size(14)
-                .icon_gap(3)
-                .primary()
-                .clicked()
-            {
-                ed.add();
-                if let Some(style) = self.studio.prefs.default_style.clone() {
-                    ed.edit(false, |b| b.style = Some(style))
-                }
-                self.field_epoch += 1
-            }
-        });
-        let list: Vec<_> = ed
+        let mut idx = ed.selected;
+        let objects = ed
             .page()
             .bubbles
             .iter()
             .enumerate()
             .filter(|(_, b)| !b.hidden && !b.locked)
-            .map(|(i, b)| (i, b.text.chars().take(12).collect::<String>()))
-            .collect();
-        for group in list.chunks(6) {
-            ui.row().w_fill().gap(5).children(|ui| {
-                for (index, _) in group {
-                    let button = ui.button(index + 1).small().w(34);
-                    if (if ed.selected == Some(*index)
-                        || ed.group.contains(&ed.page().bubbles[*index].id)
-                    {
-                        button.primary()
-                    } else {
-                        button
-                    })
-                    .clicked()
-                    {
-                        ed.select_object(*index, ui.input().shift);
-                        self.field_epoch += 1
-                    }
-                }
-            });
-        }
+            .map(|(i, b)| {
+                let name = if b.sticker.is_some() {
+                    "贴图".into()
+                } else {
+                    b.text
+                        .lines()
+                        .next()
+                        .unwrap_or("空白")
+                        .chars()
+                        .take(14)
+                        .collect::<String>()
+                };
+                (Some(i), format!("{:02}    {name}", i + 1))
+            })
+            .collect::<Vec<_>>();
+        ui.row().w_fill().items_center().gap(6).children(|ui| {
+            ui.text("当前对象").muted();
+            if ui
+                .select(&mut idx, &objects)
+                .placeholder("未选择")
+                .w_fill()
+                .changed()
+                && let Some(i) = idx
+            {
+                ed.select_object(i, false);
+                self.field_epoch += 1;
+            }
+            if mini(ui, "图层", Icon::Layers, false) {
+                self.dock.open = !self.dock.open;
+            }
+        });
         self.input = false;
         if ed.group.len() > 1 {
             ui.row().w_fill().items_center().children(|ui| {
@@ -288,172 +248,263 @@ impl Window {
                 }
                 return;
             }
-            let mut text = b.text.clone();
-            let i = ed.view.index;
-            let response = ui.key((i, idx, self.field_epoch), |ui| {
-                ui.textarea(&mut text).h(106).placeholder("台词").response()
-            });
-            self.input = response.focused();
-            if text != b.text {
-                ed.edit(true, |t| t.text = text)
-            }
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(format!("{} px", s.size)).w_fill();
-                for (label, delta) in [("A−", -1), ("A+", 1)] {
-                    if ui.button(label).clicked() {
-                        ed.edit(false, |t| {
-                            t.style.get_or_insert_with(default_style).size =
-                                s.size.saturating_add_signed(delta).clamp(6, 512)
-                        })
-                    }
-                }
-                if ui
-                    .button(if s.horizontal { "横排" } else { "竖排" })
-                    .clicked()
-                {
-                    ed.edit(false, |t| {
-                        t.style.get_or_insert_with(default_style).horizontal = !s.horizontal
-                    })
-                }
-            });
-            let wrap = s.wrap.unwrap_or(9);
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text(format!(
-                    "{} {} 字",
-                    if s.horizontal { "每行" } else { "每列" },
-                    wrap
-                ))
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(if s.shape == manga_core::Shape::Text {
+                    "文字"
+                } else {
+                    "对白"
+                })
+                .font_semibold()
                 .w_fill();
-                for (label, delta) in [("−", -1), ("+", 1)] {
-                    if ui.button(label).clicked() {
-                        ed.edit(false, |t| {
-                            t.style.get_or_insert_with(default_style).wrap =
-                                Some(wrap.saturating_add_signed(delta).clamp(1, 200))
-                        })
-                    }
-                }
-                if !matches!(s.shape, manga_core::Shape::Text)
-                    && ui
-                        .button(if s.tail {
-                            "隐藏尾巴"
-                        } else {
-                            "显示尾巴"
-                        })
-                        .clicked()
-                {
-                    ed.edit(false, |t| {
-                        t.style.get_or_insert_with(default_style).tail = !s.tail
-                    })
+                if self.inline.is_some() {
+                    ui.text("画布编辑中").muted();
+                } else if mini(ui, "创建副本", Icon::Files, false) {
+                    ed.duplicate();
+                    self.field_epoch += 1;
                 }
             });
-            ui.row().gap(5).children(|ui| {
-                for (title, shape) in [
-                    ("椭圆", manga_core::Shape::Oval),
-                    ("旁白", manga_core::Shape::Caption),
-                    ("文字", manga_core::Shape::Text),
-                ] {
-                    if ui.button(title).small().clicked() {
-                        ed.edit(false, |b| {
-                            b.style.get_or_insert_with(default_style).shape = shape
-                        })
-                    }
+            if self.inline.is_some() {
+                self.draft.input(ui, ed, self.field_epoch);
+                self.input = true;
+            } else {
+                let mut text = b.text.clone();
+                let response = ui.key((ed.view.index, idx, self.field_epoch), |ui| {
+                    ui.textarea(&mut text)
+                        .h(90)
+                        .placeholder("台词")
+                        .w_fill()
+                        .response()
+                });
+                self.input = response.focused();
+                if text != b.text {
+                    ed.edit(true, |t| t.text = text);
                 }
-                if ui.button("删除").small().clicked() {
-                    ed.remove_bubble()
-                }
-            });
-            if ed.selected.is_some() {
-                let mut style = s.clone();
-                if ui
-                    .button(format!(
-                        "字体    {}     ›",
-                        style.font.as_deref().unwrap_or("微软雅黑")
-                    ))
-                    .w_fill()
-                    .clicked()
-                {
-                    self.fonts.open();
-                    self.studio.section = Section::Fonts
-                }
-                for row in self.shapes.chunks(6) {
-                    ui.row().gap(4).children(|ui| {
-                        for (shape, img) in row {
-                            ui.column()
-                                .p(2)
-                                .bg(Color::hex(if shape == &style.shape {
-                                    0x1468dc
-                                } else {
-                                    0xe2e6ec
-                                }))
-                                .children(|ui| {
-                                    if ui.image(img).size(37, 26).response().clicked() {
-                                        style.shape = shape.clone()
-                                    }
-                                });
+            }
+            let mut style = s.clone();
+            let fill = ui.theme().surface;
+            ui.column()
+                .w_fill()
+                .rounded_lg()
+                .p(11)
+                .gap(9)
+                .bg(fill)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().gap(7).children(|ui| {
+                        ui.text("字体").muted().w(38);
+                        if ui
+                            .button(style.font.as_deref().unwrap_or("微软雅黑"))
+                            .icon(Icon::Font)
+                            .small()
+                            .w_fill()
+                            .clicked()
+                        {
+                            self.fonts.open();
+                            self.studio.section = Section::Fonts;
+                        }
+                        for (label, v) in [
+                            ("B", &mut style.bold),
+                            ("I", &mut style.italic),
+                            ("U", &mut style.underline),
+                        ] {
+                            let b = ui.button(label).small().w(28);
+                            if (if v.unwrap_or(false) {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            })
+                            .clicked()
+                            {
+                                *v = Some(!v.unwrap_or(false));
+                            }
                         }
                     });
-                }
-                ui.row().gap(4).children(|ui| {
-                    for (label, v) in [
-                        ("B", &mut style.bold),
-                        ("I", &mut style.italic),
-                        ("U", &mut style.underline),
-                    ] {
-                        let b = ui.button(label).small();
-                        if (if *v == Some(true) { b.primary() } else { b }).clicked() {
-                            *v = Some(!v.unwrap_or(false))
+                    ui.row().w_fill().items_center().gap(5).children(|ui| {
+                        ui.text("字号").muted().w(38);
+                        if ui.button("A−").small().ghost().clicked() {
+                            style.size = style.size.saturating_sub(1).max(6);
                         }
-                    }
-                    for (name, color) in [("黑", "#111111"), ("白", "#ffffff"), ("红", "#be2433")]
-                    {
-                        if ui.button(name).small().clicked() {
-                            style.color = color.into()
+                        let mut size = style.size.min(120);
+                        if ui.slider(&mut size, 6..=120).w_fill().changed() {
+                            style.size = size;
+                        }
+                        if ui.button("A+").small().ghost().clicked() {
+                            style.size = (style.size + 1).min(512);
+                        }
+                        ui.text(format!("{} px", style.size)).w(46);
+                    });
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        ui.text("排向").muted().w(38);
+                        ui.segmented(&mut style.horizontal).w_fill().children(|g| {
+                            g.item(false, "竖排");
+                            g.item(true, "横排");
+                        });
+                        let mut wrap = style.wrap.unwrap_or(9);
+                        if mini(ui, "减少每行字数", Icon::Minus, wrap <= 1) {
+                            wrap -= 1;
+                        }
+                        ui.text(format!("{wrap} 字"));
+                        if mini(ui, "增加每行字数", Icon::Plus, wrap >= 200) {
+                            wrap += 1;
+                        }
+                        if wrap != s.wrap.unwrap_or(9) {
+                            style.wrap = Some(wrap);
+                        }
+                    });
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        typeset::swatch(ui, "字色", &mut style.color);
+                        if style.shape != manga_core::Shape::Text {
+                            typeset::swatch(ui, "填充", &mut style.fill);
+                        }
+                    });
+                });
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text("气泡形状").font_semibold().w_fill();
+                if style.shape != manga_core::Shape::Text {
+                    ui.switch(&mut style.tail, "尾巴").label_left();
+                }
+                let b = ui.button("纯文字").icon(Icon::Type).small();
+                if (if style.shape == manga_core::Shape::Text {
+                    b.primary()
+                } else {
+                    b.ghost()
+                })
+                .clicked()
+                {
+                    style.shape = manga_core::Shape::Text;
+                }
+            });
+            for row in self.shapes.chunks(6) {
+                ui.row().w_fill().gap(5).children(|ui| {
+                    for (shape, img) in row {
+                        let border = if shape == &style.shape {
+                            Color::hex(0x1475ef)
+                        } else {
+                            ui.theme().border
+                        };
+                        let (_, hit) = ui
+                            .column()
+                            .w_fill()
+                            .h(44)
+                            .p(2)
+                            .rounded_md()
+                            .bg(border)
+                            .children_with_response(|ui| {
+                                ui.column()
+                                    .fill()
+                                    .p(0)
+                                    .bg(Color::hex(0xffffff))
+                                    .rounded_sm()
+                                    .items_center()
+                                    .justify_center()
+                                    .children(|ui| {
+                                        ui.image(img).size(38, 28);
+                                    });
+                            });
+                        if hit.clicked() {
+                            style.shape = shape.clone();
                         }
                     }
                 });
+            }
+            if ui
+                .button("描边与旋转")
+                .icon(if self.advanced_text {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                })
+                .ghost()
+                .small()
+                .clicked()
+            {
+                self.advanced_text = !self.advanced_text;
+            }
+            if self.advanced_text {
+                ui.row().w_fill().items_center().gap(5).children(|ui| {
+                    let mut edge = style.outline.unwrap_or(0);
+                    let mut color = style.stroke.clone().unwrap_or("#101820".into());
+                    typeset::swatch(ui, "描边", &mut color);
+                    if color != s.stroke.as_deref().unwrap_or("#101820") {
+                        style.stroke = Some(color);
+                    }
+                    if ui.slider(&mut edge, 0..=10).w_fill().changed() {
+                        style.outline = Some(edge);
+                    }
+                    ui.text(format!("{edge} px"));
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text("旋转");
+                    ui.slider(&mut style.rotation, -180..=180).w_fill();
+                    ui.text(format!("{}°", style.rotation));
+                    if mini(ui, "重置旋转", Icon::Undo, false) {
+                        style.rotation = 0;
+                    }
+                });
+            }
+            if style != s {
+                ed.edit(false, |b| b.style = Some(style.clone()));
+            }
+            ui.row().w_fill().items_center().children(|ui| {
                 if ui
-                    .button(if self.advanced_text {
-                        "收起描边与角度"
-                    } else {
-                        "描边与角度"
-                    })
-                    .icon(if self.advanced_text {
-                        Icon::ChevronLeft
-                    } else {
-                        Icon::ChevronRight
-                    })
-                    .ghost()
+                    .button("设为默认样式")
+                    .icon(Icon::Save)
                     .small()
+                    .ghost()
+                    .disabled(style.shape == manga_core::Shape::Text)
                     .clicked()
                 {
-                    self.advanced_text = !self.advanced_text;
+                    self.studio.prefs.default_style = Some(style);
+                    self.studio.save_settings();
                 }
-                if self.advanced_text {
-                    let mut edge = style.outline.unwrap_or(0);
-                    ui.row().w_fill().gap(4).children(|ui| {
-                        ui.text(format!("描边 {edge}"));
-                        ui.slider(&mut edge, 0..=10).w_fill();
-                    });
-                    if edge != s.outline.unwrap_or(0) {
-                        style.outline = Some(edge)
+                ui.text("").w_fill();
+                if mini(ui, "删除对象", Icon::Trash, false) {
+                    ed.remove_bubble();
+                }
+            });
+        } else {
+            ui.text("添加气泡").font_semibold();
+            for row in self.shapes.chunks(4) {
+                ui.row().w_fill().gap(6).children(|ui| {
+                    for (shape, img) in row {
+                        let (_, hit) = ui
+                            .column()
+                            .w_fill()
+                            .h(61)
+                            .p(4)
+                            .bg(Color::hex(0xffffff))
+                            .rounded_md()
+                            .bordered()
+                            .items_center()
+                            .justify_center()
+                            .children_with_response(|ui| {
+                                ui.image(img).size(52, 38);
+                            });
+                        if hit.clicked() {
+                            let mut style = self
+                                .studio
+                                .prefs
+                                .default_style
+                                .clone()
+                                .unwrap_or_else(default_style);
+                            style.shape = shape.clone();
+                            ed.add();
+                            ed.edit(false, |b| b.style = Some(style));
+                            self.field_epoch += 1;
+                        }
                     }
-                    ui.row().w_fill().gap(4).children(|ui| {
-                        ui.text(format!("角度 {}", style.rotation));
-                        ui.slider(&mut style.rotation, -180..=180).w_fill();
-                    });
-                }
-                if ui.button("设为新气泡默认样式").outline().w_fill().clicked() {
-                    self.studio.prefs.default_style = Some(style.clone());
-                    self.studio.save_settings()
-                }
-                if style != s {
-                    ed.edit(false, |b| b.style = Some(style))
+                });
+            }
+            if !objects.is_empty() {
+                ui.text("本页对象").font_semibold();
+                for (id, name) in objects {
+                    if let Some(i) = id
+                        && ui.button(name).ghost().w_fill().clicked()
+                    {
+                        ed.select_object(i, ui.input().shift);
+                        self.field_epoch += 1;
+                    }
                 }
             }
-        } else if let Some(panel) = ed.panel() {
-            ui.text(format!("画格 {} · 画面描述", ed.view.active + 1))
-                .muted();
-            ui.text(panel.prompt.chars().take(190).collect::<String>());
         }
     }
 }
@@ -464,8 +515,8 @@ impl App for Window {
             self.ed.group.clear();
         }
         self.ed.autosave_minutes = self.studio.prefs.autosave.unwrap_or(5);
-        let dark = self.studio.prefs.dark;
-        appearance::theme(ui, dark);
+        let dark = appearance::theme(ui, &self.studio.prefs);
+        self.ed.view.prefetch = self.studio.prefs.prefetch.unwrap_or(3).min(3);
         self.ed.view.dark = dark;
         let settings_open =
             self.overview.open || ui.is_dialog_open("preferences") || ui.is_dialog_open("palette");
@@ -567,11 +618,9 @@ impl App for Window {
             ui.clear_focus();
         }
         let save = ui.shortcut_pressed(Shortcut::command('s'));
-        if !settings_open && ui.key_pressed(Key::Escape) && self.inline.take().is_some() {
-            self.input = false;
-            self.field_epoch += 1;
-            ui.clear_focus();
-        } else if !settings_open && ui.key_pressed(Key::Escape) {
+        let editing = self.inline.is_some();
+        self.type_events(ui);
+        if !settings_open && !editing && ui.key_pressed(Key::Escape) {
             self.studio.section = Section::Main;
             self.ed.selected = None;
             self.input = false;
@@ -606,7 +655,7 @@ impl App for Window {
             if ui.key_pressed(Key::PageUp) || ui.key_pressed(Key::Left) || ui.key_pressed(Key::Up) {
                 self.ed.navigate(Action::Move(-1));
             }
-        } else if !settings_open && !self.input {
+        } else if !settings_open && !self.input && !editing {
             self.bound_action(ui);
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
                 self.copy_picture(ui);
@@ -764,7 +813,7 @@ impl App for Window {
                         .custom_area(0, Sizing::FILL, Sizing::FILL)
                         .opaque()
                         .response();
-                    if self.overview.open {
+                    if self.overview.open || self.inline.is_some() {
                         return;
                     }
                     if hit.hovered()
@@ -815,10 +864,7 @@ impl App for Window {
                             && let Some(i) = self.ed.selected
                             && self.ed.page().bubbles[i].sticker.is_none()
                         {
-                            self.inline = Some((
-                                self.ed.page().id.clone(),
-                                self.ed.page().bubbles[i].id.clone(),
-                            ));
+                            self.begin_type(Some((x, y)));
                         }
                         self.ed.end_drag();
                         return;
@@ -927,7 +973,16 @@ impl App for Window {
         if self.overview.open {
             self.page_browser(ui);
         }
-        self.studio.preferences_dialog(ui, side);
+        if self
+            .studio
+            .preferences_dialog(ui, side, self.cache.cached_bytes())
+        {
+            self.cache = Stream::new(&self.ed.root);
+            self.ed.source.clear_image_cache();
+            self.tools.clear_thumbs();
+            self.dock.images.clear();
+            ui.request_repaint();
+        }
         if save || self.ed.due() {
             self.ed.save();
             self.discard = false
@@ -942,6 +997,7 @@ impl App for Window {
             self.ed.view.zoom = zoom;
             self.ed.view.pan = pan;
             self.ed.view.rail_start = None;
+            self.dock.images.clear();
             ui.request_repaint();
         }
         self.ed.view.canvas(&self.ed.source, w - side, h);
@@ -952,7 +1008,7 @@ impl App for Window {
         if let Some(j) = self.ed.rebuild.take() {
             self.cache.invalidate_page(j)
         }
-        let pending = self.cache.poll(&self.ed.source, &mut self.ed.view);
+        let pending = self.poll_preview();
         self.tools.refresh(&self.ed, &self.cache);
         self.ed.publish(activate);
         if self.ed.generation != epoch {
@@ -967,6 +1023,7 @@ impl App for Window {
         }
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
+        self.finish_type(true);
         if self.studio.busy() {
             self.studio.message = "有任务未结束，可在队列停止后续任务".into();
             return false;
@@ -1144,7 +1201,11 @@ impl App for Window {
                     }
                 });
             }
-            if let Some((_, tail)) = self.ed.handles()
+            if self.inline.is_some()
+                && let Some((_, clip)) = self.ed.view.paper()
+            {
+                f.within(rect(clip), |f| self.draw_caret(f));
+            } else if let Some((_, tail)) = self.ed.handles()
                 && let Some((_, clip)) = self.ed.view.paper()
             {
                 f.within(rect(clip), |f| {
@@ -1367,6 +1428,47 @@ mod tests {
         empty.remove_bubble();
         empty.restore(target);
         assert_eq!(empty.page().bubbles.len(), 1);
+        {
+            let mut source = atelier_native_lab::Source::open_stream(&new).unwrap();
+            let p = &mut source.book.pages[0];
+            p.whole = false;
+            p.ink.push(manga_core::Stroke {
+                size: 24.,
+                points: vec![[0.04, 0.05], [0.13, 0.05], p.bubbles[0].center],
+                erase: false,
+                color: Some("#eb1939".into()),
+            });
+            let ids: Vec<_> = atelier_native_lab::letters::stack(p)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let before = atelier_native_lab::paint::render(&source, 0, 0, &new).unwrap();
+            source.book.pages[0].stack = ids;
+            let after = atelier_native_lab::paint::render(&source, 0, 0, &new).unwrap();
+            assert!(
+                before.data() == after.data(),
+                "explicit default stack keeps ink"
+            );
+            let mut stream = Stream::new(&new);
+            let mut view = View::default();
+            view.canvas(&source, 925., 780.);
+            for _ in 0..150 {
+                if !stream.poll(&source, &mut view) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            assert!(
+                stream.get(0, false).unwrap().data() == after.data(),
+                "mixed preview differs from export"
+            );
+            source.book.pages[0].stack.reverse();
+            let under = atelier_native_lab::paint::render(&source, 0, 0, &new).unwrap();
+            assert!(
+                under.data() != after.data(),
+                "sticker should move below frame"
+            );
+        }
         let mut reader = reader_view::Reader::book(&empty);
         for _ in 0..36 {
             ctx0.frame(&mut screen0, &mut reader);
@@ -1574,6 +1676,49 @@ mod tests {
                 .save(path)
                 .unwrap();
         }
+        app.begin_type(None);
+        for _ in 0..3 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        ctx.input.text.push('好');
+        ctx.frame(&mut screen, &mut app);
+        ctx.frame(&mut screen, &mut app);
+        snap(&mut screen, "vertical.png");
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut screen, &mut app);
+        assert_eq!(
+            app.ed.page().bubbles.last().unwrap().text,
+            "下雪了，\n一起走吧。"
+        );
+        app.begin_type(None);
+        for _ in 0..3 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        ctx.input.text.push('好');
+        ctx.frame(&mut screen, &mut app);
+        ctx.input.command = true;
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut screen, &mut app);
+        ctx.input.command = false;
+        assert!(app.inline.is_none());
+        assert!(app.ed.page().bubbles.last().unwrap().text.ends_with('好'));
+        app.ed.undo(false);
+        assert_eq!(
+            app.ed.page().bubbles.last().unwrap().text,
+            "下雪了，\n一起走吧。"
+        );
+        app.ed.selected = Some(app.ed.page().bubbles.len() - 1);
+        ctx.frame(&mut screen, &mut app);
+        for (mode, name) in [(Mode::Draw, "draw.png"), (Mode::Mask, "review.png")] {
+            app.tools.switch(&mut app.ed, mode);
+            for _ in 0..4 {
+                ctx.frame(&mut screen, &mut app);
+            }
+            snap(&mut screen, name);
+        }
+        app.tools.switch(&mut app.ed, Mode::Edit);
+        app.ed.selected = Some(app.ed.page().bubbles.len() - 1);
+        ctx.frame(&mut screen, &mut app);
         let cli = std::env::var("LAB_CLI").unwrap();
         let out = std::process::Command::new(cli)
             .arg("context")
@@ -1812,6 +1957,18 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(30));
                     }
                     snap(&mut wide, "settings.png");
+                    for (idx, name) in [
+                        (1, "general.png"),
+                        (5, "layout.png"),
+                        (6, "presets.png"),
+                        (4, "shortcuts.png"),
+                    ] {
+                        app.studio.options = idx;
+                        for _ in 0..4 {
+                            desk.frame(&mut wide, &mut app);
+                        }
+                        snap(&mut wide, name);
+                    }
                     let original = app.ed.page().panels.len();
                     desk.input.push_shortcut(Shortcut::command('d'));
                     desk.frame(&mut wide, &mut app);

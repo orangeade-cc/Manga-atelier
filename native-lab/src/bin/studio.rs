@@ -35,6 +35,8 @@ pub struct Preferences {
     pub favorites: Vec<String>,
     pub bindings: std::collections::BTreeMap<String, String>,
     pub aliases: std::collections::BTreeMap<String, String>,
+    pub system_theme: bool,
+    pub prefetch: Option<usize>,
     pub dark: bool,
     pub notes: bool,
     pub layouts: Vec<library::Template>,
@@ -173,6 +175,7 @@ mod preferences_ui;
 mod queue_ui;
 pub struct Studio {
     pub options: usize,
+    nav: preferences_ui::Navigation,
     space_name: String,
     new_gateway: bool,
     pub alias: String,
@@ -213,6 +216,7 @@ impl Default for Studio {
         let prefs = Preferences::read();
         Self {
             options: 0,
+            nav: Default::default(),
             space_name: String::new(),
             new_gateway: false,
             alias: prefs
@@ -767,6 +771,8 @@ impl Studio {
                 autosave: self.prefs.autosave,
                 favorites: self.prefs.favorites.clone(),
                 bindings: self.prefs.bindings.clone(),
+                system_theme: self.prefs.system_theme,
+                prefetch: self.prefs.prefetch,
                 dark: self.prefs.dark,
                 ..Default::default()
             };
@@ -794,6 +800,8 @@ impl Studio {
                 self.prefs.favorites = v.favorites;
                 self.prefs.bindings = v.bindings;
                 self.prefs.dark = v.dark;
+                self.prefs.system_theme = v.system_theme;
+                self.prefs.prefetch = v.prefetch;
                 self.save_settings()
             } else {
                 self.message = "偏好文件格式错误".into()

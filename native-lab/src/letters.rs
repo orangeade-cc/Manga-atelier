@@ -86,6 +86,34 @@ impl Layout {
             horizontal,
         }
     }
+    // UTF-8 insertion points share the exact line breaks and metrics used for drawing.
+    pub fn carets(&self, text: &str) -> Vec<(usize, f32, f32)> {
+        let mut out = Vec::new();
+        let mut byte = 0;
+        for (j, row) in self.rows.iter().enumerate() {
+            let cross = (j as f32 - (self.rows.len() - 1) as f32 * 0.5) * 1.25 * self.fs;
+            for i in 0..=row.len() {
+                let along = (i as f32 - row.len() as f32 * 0.5) * 1.07 * self.fs;
+                let (x, y) = if self.horizontal {
+                    (along, cross)
+                } else {
+                    (-cross, along)
+                };
+                out.push((byte, x, y));
+                if let Some(c) = row.get(i) {
+                    byte += c.len_utf8();
+                }
+            }
+            if text[byte..].starts_with("\r\n") {
+                byte += 2;
+            } else if text[byte..].starts_with('\n') {
+                byte += 1;
+            } else if j + 1 < self.rows.len() {
+                out.pop();
+            }
+        }
+        out
+    }
     fn positions(&self) -> impl Iterator<Item = (char, f32, f32)> + '_ {
         self.rows.iter().enumerate().flat_map(move |(j, row)| {
             let cross = (j as f32 - (self.rows.len() - 1) as f32 * 0.5) * 1.25 * self.fs;
@@ -164,7 +192,51 @@ pub fn damage(previous: &[Bubble], page: &Page, w: u32, h: u32) -> Option<[u32; 
         ]
     })
 }
+/// Same back-to-front order as ui/src/layers.ts. A whole-page image stays below all overlays.
+pub fn stack(p: &Page) -> Vec<&str> {
+    let mut pool: Vec<_> = p
+        .panels
+        .iter()
+        .filter(|_| !p.whole)
+        .map(|v| v.id.as_str())
+        .chain(p.bubbles.iter().map(|v| v.id.as_str()))
+        .collect();
+    let mut ids = Vec::with_capacity(pool.len());
+    for key in &p.stack {
+        if let Some(i) = pool.iter().position(|id| *id == key) {
+            ids.push(pool.remove(i));
+        }
+    }
+    ids.extend(pool);
+    ids
+}
+
+pub fn covers(panel: &manga_core::Panel, x: f64, y: f64) -> bool {
+    let [a, b, w, h] = panel.rect;
+    let (x, y) = ((x - a) / w, (y - b) / h);
+    if !(0.0..=1.).contains(&x) || !(0.0..=1.).contains(&y) {
+        return false;
+    }
+    let Some(&mut_last) = panel.polygon.last() else {
+        return true;
+    };
+    let [mut u, mut v] = mut_last;
+    let mut inside = false;
+    for &[i, j] in &panel.polygon {
+        if (j > y) != (v > y) && x < (u - i) * (y - j) / (v - j) + i {
+            inside = !inside;
+        }
+        u = i;
+        v = j;
+    }
+    inside
+}
+
 impl Source {
+    pub fn clear_image_cache(&self) {
+        *self.decals.borrow_mut() = crate::stream::Lru::new(12 * 1024 * 1024);
+    }
+
     pub(crate) fn lettering(&self, i: usize, pix: &mut Pixmap) {
         self.letter_region(i, pix, [pix.width(), pix.height()], [0, 0])
     }
@@ -179,29 +251,35 @@ impl Source {
         let s = width as f32 / p.width as f32;
         let (w, h) = (pix.width(), pix.height());
         let mixed = !p.stack.is_empty() && !p.whole;
-        let mut ids: Vec<&str> = vec![];
+        let ids = stack(p);
+        let mut ink_pending = mixed;
         if mixed {
             pix.fill(Color::WHITE);
-            ids.extend(p.stack.iter().map(String::as_str));
-            for f in &p.panels {
-                if !ids.contains(&f.id.as_str()) {
-                    ids.push(&f.id)
-                }
-            }
-        }
-        for b in &p.bubbles {
-            if !ids.contains(&b.id.as_str()) {
-                ids.push(&b.id)
-            }
         }
         for id in ids {
+            if ink_pending && p.bubbles.iter().any(|b| b.id == id) {
+                crate::paint::draw_ink(pix, p);
+                ink_pending = false;
+            }
             if mixed && let Some(f) = p.panels.iter().find(|f| f.id == id) {
-                let img = f.image.as_ref().and_then(|n| {
-                    self.asset_root
-                        .as_ref()
-                        .and_then(|dir| crate::stream::decode(dir, n))
-                });
-                crate::draw_frame(pix, f, img.as_ref());
+                if let (Some(name), Some(dir)) = (&f.image, &self.asset_root) {
+                    let mut cache = self.decals.borrow_mut();
+                    if cache.touch(name) {
+                        crate::draw_frame(pix, f, cache.pixels.get(name));
+                    } else {
+                        let img = crate::stream::decode(dir, name);
+                        crate::draw_frame(pix, f, img.as_ref());
+                        if let Some(img) = img {
+                            cache.put(name.clone(), img);
+                        }
+                    }
+                } else {
+                    crate::draw_frame(
+                        pix,
+                        f,
+                        f.image.as_ref().and_then(|name| self.files.get(name)),
+                    );
+                }
                 continue;
             }
             let Some(b) = p.bubbles.iter().find(|b| b.id == id && !b.hidden) else {
@@ -451,14 +529,31 @@ impl Source {
                 }
             }
         }
-        if mixed {
-            crate::paint::draw_ink(pix, p)
+        if ink_pending {
+            crate::paint::draw_ink(pix, p);
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn caret_positions_follow_vertical_columns() {
+        let text = "甲乙\n丙丁";
+        let layout = super::Layout {
+            rx: 20.,
+            ry: 20.,
+            fs: 18.,
+            horizontal: false,
+            rows: super::lines(text, 9),
+        };
+        let pos = layout.carets(text);
+        assert_eq!(
+            pos.iter().map(|v| v.0).collect::<Vec<_>>(),
+            [0, 3, 6, 7, 10, 13]
+        );
+        assert!(pos[1].2 > pos[0].2 && pos[3].1 < pos[0].1);
+    }
     #[test]
     fn wrapping() {
         assert_eq!(
