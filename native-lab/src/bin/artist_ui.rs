@@ -235,6 +235,36 @@ impl Studio {
                             *v = Some(on)
                         }
                     }
+                    let limit = if a.model.starts_with("nai-diffusion-4-") {
+                        1.
+                    } else {
+                        5.
+                    };
+                    if a.model != prev.model {
+                        a.strength = a.strength.min(limit);
+                    }
+                    ui.text(format!("参考强度   {:.2}", a.strength));
+                    if ui.slider(&mut a.strength, 0.0..=limit).w_fill().changed() {
+                        a.strength = (a.strength * 20.).round() / 20.;
+                    }
+                    let mut seed = a.seed.map(|v| v.to_string()).unwrap_or_default();
+                    ui.row().items_center().w_fill().gap(6).children(|ui| {
+                        ui.text("Seed");
+                        let response = ui
+                            .text_input(&mut seed)
+                            .placeholder("随机")
+                            .w_fill()
+                            .response();
+                        *input |= response.focused();
+                        if seed.is_empty() {
+                            a.seed = None
+                        } else if let Ok(n) = seed.parse::<u32>() {
+                            a.seed = Some(n)
+                        }
+                        if ui.button("随机").small().clicked() {
+                            a.seed = None
+                        }
+                    });
                     if medium {
                         return;
                     }

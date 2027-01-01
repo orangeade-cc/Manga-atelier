@@ -76,49 +76,6 @@ fn store(list: &mut Vec<Recipe>, v: Recipe) {
 impl Studio {
     pub fn library(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
         match self.section {
-            Section::Commands => {
-                ui.heading("命令");
-                let response = ui
-                    .text_input(&mut self.search)
-                    .placeholder("搜索命令")
-                    .w_fill()
-                    .response();
-                ui.focus_on_open(&response);
-                *input = true;
-                for (title, keywords, section) in [
-                    ("重抽当前稿", "cq", Section::Main),
-                    ("替换图片", "th", Section::Main),
-                    ("总览", "zl", Section::Main),
-                    ("画风设定", "hf", Section::Styles),
-                    ("分镜模板", "mb", Section::Templates),
-                    ("角色与参考", "js", Section::Roles),
-                    ("图层", "tc", Section::Layers),
-                    ("队列", "dl", Section::Queue),
-                    ("设置", "sz", Section::Settings),
-                    ("版本", "bb", Section::Versions),
-                ] {
-                    if !title.contains(&self.search) && !keywords.contains(&self.search) {
-                        continue;
-                    }
-                    if ui.button(title).w_fill().clicked() || ui.key_pressed(Key::Enter) {
-                        self.section = section;
-                        self.search.clear();
-                        match keywords {
-                            "cq" => self.submit(ed, "manual"),
-                            "th" => ui.show_file_dialog(
-                                "replace",
-                                cpui::FileDialog::open_file()
-                                    .filter("图片", &["png", "jpg", "webp", "svg"]),
-                            ),
-                            "zl" => ed.navigate(Action::Grid),
-                            _ => {}
-                        }
-                        *input = false;
-                        ui.clear_focus();
-                        break;
-                    }
-                }
-            }
             Section::Styles => self.styles(ui, ed, input),
             Section::Roles => self.roles(ui, ed, input),
             Section::Templates => {

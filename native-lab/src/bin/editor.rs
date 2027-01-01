@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 mod appearance;
+mod commands;
+mod context;
 mod controls;
+mod float_bar;
 mod fonts;
 mod gallery;
 mod library;
@@ -47,7 +50,11 @@ struct Window {
     input: bool,
     discard: bool,
     field_epoch: u64,
+    action_index: usize,
+    inline: Option<(String, String)>,
+    context_target: Option<Action>,
     advanced_text: bool,
+    picking: bool,
 }
 fn rect(b: Box2) -> Rect {
     Rect::new(b.0, b.1, b.2, b.3)
@@ -77,7 +84,11 @@ impl Window {
             input: false,
             discard: false,
             field_epoch: 0,
+            action_index: 0,
+            inline: None,
+            context_target: None,
             advanced_text: false,
+            picking: false,
         })
     }
     fn inspector(&mut self, ui: &mut Ui<'_>) {
@@ -112,11 +123,22 @@ impl Window {
             self.input = false;
 
             match self.studio.section {
-                Section::Fonts => self.fonts.ui(ed, ui, &mut self.input),
+                Section::Fonts => self.fonts.ui(ed, &mut self.studio, ui, &mut self.input),
                 Section::Settings => {}
                 Section::Queue => self.studio.queue_view(ed, ui),
                 Section::Batch => self.studio.batch(ed, ui),
                 Section::Main => {}
+                Section::Layers => {
+                    self.studio.library(ui, ed, &mut self.input);
+                    if self.studio.section == Section::Main {
+                        let mode = if ed.selected.is_some() {
+                            Mode::Edit
+                        } else {
+                            Mode::Frames
+                        };
+                        self.tools.switch(ed, mode);
+                    }
+                }
                 _ => self.studio.library(ui, ed, &mut self.input),
             }
             return;
@@ -199,20 +221,47 @@ impl Window {
             ui.row().w_fill().gap(5).children(|ui| {
                 for (index, _) in group {
                     let button = ui.button(index + 1).small().w(34);
-                    if (if ed.selected == Some(*index) {
+                    if (if ed.selected == Some(*index)
+                        || ed.group.contains(&ed.page().bubbles[*index].id)
+                    {
                         button.primary()
                     } else {
                         button
                     })
                     .clicked()
                     {
-                        ed.selected = Some(*index);
+                        ed.select_object(*index, ui.input().shift);
                         self.field_epoch += 1
                     }
                 }
             });
         }
         self.input = false;
+        if ed.group.len() > 1 {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(format!("已选 {} 个对象", ed.group.len()))
+                    .font_semibold()
+                    .w_fill();
+                if ui.button("取消多选").small().ghost().clicked() {
+                    ed.group.clear()
+                }
+            });
+            for (axis, labels) in [
+                ["左对齐", "水平居中", "右对齐"],
+                ["顶对齐", "垂直居中", "底对齐"],
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.row().gap(4).w_fill().children(|ui| {
+                    for (edge, label) in labels.iter().enumerate() {
+                        if ui.button(label).small().w_fill().clicked() {
+                            ed.align_group(axis, edge as i32 - 1)
+                        }
+                    }
+                });
+            }
+        }
         if let Some(idx) = ed.selected {
             let b = ed.page().bubbles[idx].clone();
             let s = b.style.unwrap_or_else(default_style);
@@ -415,10 +464,14 @@ impl Window {
 impl App for Window {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let (w, h) = ui.window_size();
+        if self.ed.selected.is_none() || self.tools.mode != Mode::Edit {
+            self.ed.group.clear();
+        }
+        self.ed.autosave_minutes = self.studio.prefs.autosave.unwrap_or(5);
         let dark = self.studio.prefs.dark;
         appearance::theme(ui, dark);
         self.ed.view.dark = dark;
-        let settings_open = ui.is_dialog_open("preferences");
+        let settings_open = ui.is_dialog_open("preferences") || ui.is_dialog_open("palette");
         let side = self
             .studio
             .prefs
@@ -431,15 +484,6 @@ impl App for Window {
                 WIDTH
             })
             .clamp(304., (w - 620.).clamp(304., 520.));
-        if !settings_open
-            && ui.input().secondary
-            && let Some((x, y)) = ui.pointer()
-            && let Some(Action::Panel(i)) = self.ed.view.action_at(x, y)
-        {
-            self.ed.navigate(Action::Panel(i));
-            self.studio.section = Section::Commands;
-            self.studio.search.clear()
-        }
         let focused = ui.window_focused();
         let activate = focused && !self.focused;
         self.focused = focused;
@@ -485,6 +529,7 @@ impl App for Window {
             }
         }
         if !settings_open
+            && self.studio.section != Section::Batch
             && ui.input().command
             && ui.input().scroll != 0.
             && ui.pointer().is_some_and(|(x, _)| x < w - side)
@@ -497,14 +542,19 @@ impl App for Window {
         }
 
         let save = ui.shortcut_pressed(Shortcut::command('s'));
-        if !settings_open && ui.key_pressed(Key::Escape) {
+        if !settings_open && ui.key_pressed(Key::Escape) && self.inline.take().is_some() {
+            self.input = false;
+            self.field_epoch += 1;
+            ui.clear_focus();
+        } else if !settings_open && ui.key_pressed(Key::Escape) {
             self.studio.section = Section::Main;
             self.ed.selected = None;
             self.input = false;
             ui.clear_focus()
         }
-        if ui.shortcut_pressed(Shortcut::command('p').shift()) {
-            self.studio.section = Section::Commands;
+        if !settings_open && ui.shortcut_pressed(Shortcut::command('p').shift()) {
+            self.action_index = 0;
+            ui.open_dialog("palette");
             self.studio.search.clear();
             ui.clear_focus()
         }
@@ -521,15 +571,20 @@ impl App for Window {
             ui.request_repaint()
         }
 
-        if !settings_open && !self.input {
+        if self.studio.section == Section::Batch && !settings_open {
+            if ui.key_pressed(Key::PageDown)
+                || ui.key_pressed(Key::Right)
+                || ui.key_pressed(Key::Down)
+            {
+                self.ed.navigate(Action::Move(1));
+            }
+            if ui.key_pressed(Key::PageUp) || ui.key_pressed(Key::Left) || ui.key_pressed(Key::Up) {
+                self.ed.navigate(Action::Move(-1));
+            }
+        } else if !settings_open && !self.input {
+            self.bound_action(ui);
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
-                if let Some(name) = self.ed.panel().and_then(|f| f.image.as_ref())
-                    && let Some(png) = atelier_native_lab::original_png(&self.ed.root, name)
-                    && let Some(img) = cpui::ClipboardImage::from_png(png)
-                {
-                    ui.copy_image(img);
-                    self.copied = None;
-                }
+                self.copy_picture(ui);
             } else if ui.key_pressed(Key::Copy) || ui.key_pressed(Key::Cut) {
                 let b = self
                     .ed
@@ -641,29 +696,9 @@ impl App for Window {
                     } else if matches!(k, Key::Left | Key::Right)
                         && self.tools.mode == Mode::Frames
                         && !self.ed.view.overview
-                        && let Some(n) = self
-                            .ed
-                            .panel()
-                            .map(|f| f.candidates.len())
-                            .filter(|n| *n > 0)
+                        && self.ed.panel().is_some_and(|f| !f.candidates.is_empty())
                     {
-                        if k == Key::Left {
-                            self.ed.choose(n - 1)
-                        } else {
-                            self.ed.frame_edit(|f| {
-                                let t = f.candidates.remove(0);
-                                let cur = manga_core::Take {
-                                    image: f.image.replace(t.image).unwrap(),
-                                    crop: f.crop,
-                                    framing: f.framing,
-                                    generation: f.generation.take(),
-                                };
-                                f.generation = t.generation;
-                                f.crop = t.crop;
-                                f.framing = t.framing;
-                                f.candidates.push(cur)
-                            })
-                        }
+                        self.tools.cycle(&mut self.ed, k == Key::Right);
                     } else {
                         self.ed.navigate(act)
                     }
@@ -684,6 +719,14 @@ impl App for Window {
                 self.field_epoch += 1
             }
         }
+        let batch = self.studio.section == Section::Batch;
+        if batch && !self.ed.view.overview {
+            self.ed.navigate(Action::Grid)
+        }
+        if self.picking && !batch && self.ed.view.overview {
+            self.ed.navigate(Action::Grid)
+        }
+        self.picking = batch;
         let epoch = self.ed.generation;
         ui.column().fill().gap(0).children(|ui| {
             self.header(ui);
@@ -694,6 +737,59 @@ impl App for Window {
                         .custom_area(0, Sizing::FILL, Sizing::FILL)
                         .opaque()
                         .response();
+                    if batch {
+                        if hit.clicked()
+                            && let Some((x, y)) = ui.pointer()
+                            && let Some(Action::Goto(i)) = self.ed.view.action_at(x, y)
+                        {
+                            self.studio.toggle_page(self.ed.source.page(i));
+                        }
+                        if hit.hovered() && ui.input().scroll != 0. && !settings_open {
+                            self.ed.navigate(Action::Move(if ui.input().scroll > 0. {
+                                -1
+                            } else {
+                                1
+                            }));
+                        }
+                        return;
+                    }
+                    self.context(ui, &hit);
+                    if self.tools.mode == Mode::Edit
+                        && hit.double_clicked()
+                        && let Some((x, y)) = ui.pointer()
+                    {
+                        self.ed.end_drag();
+                        if self.ed.grab(x, y)
+                            && let Some(i) = self.ed.selected
+                            && self.ed.page().bubbles[i].sticker.is_none()
+                        {
+                            self.inline = Some((
+                                self.ed.page().id.clone(),
+                                self.ed.page().bubbles[i].id.clone(),
+                            ));
+                        }
+                        self.ed.end_drag();
+                        return;
+                    }
+                    if self.tools.mode == Mode::Edit
+                        && ui.input().shift
+                        && hit.clicked()
+                        && let Some((x, y)) = ui.pointer()
+                    {
+                        let prev = self.ed.selected;
+                        let group = self.ed.group.clone();
+                        let grabbed = self.ed.grab(x, y);
+                        self.ed.end_drag();
+                        if grabbed && let Some(idx) = self.ed.selected {
+                            self.ed.selected = prev;
+                            self.ed.group = group;
+                            self.ed.select_object(idx, true);
+                        }
+                        return;
+                    }
+                    if self.tools.mode == Mode::Edit && ui.input().shift && hit.pressed() {
+                        return;
+                    }
                     if self
                         .tools
                         .anchor_input(&mut self.ed, &mut self.studio, ui, hit.pressed())
@@ -757,6 +853,10 @@ impl App for Window {
             self.studio.section = Section::Main;
             self.studio.options = 0;
             ui.open_dialog("preferences");
+        }
+        self.palette(ui);
+        if !ui.is_dialog_open("palette") {
+            self.floating(ui);
         }
         self.studio.preferences_dialog(ui, side);
         if save || self.ed.due() {
@@ -851,6 +951,15 @@ impl App for Window {
                                 rect(*clip),
                             )
                         }
+                        if !small && let Some((_, _, _, img)) = &self.tools.guide_layer {
+                            f.pixels_scaled(
+                                rect(*b),
+                                img.width(),
+                                img.height(),
+                                img.data(),
+                                rect(*clip),
+                            );
+                        }
                         if self.cache.missing(*i) {
                             f.text(
                                 Font::ui(12.),
@@ -862,6 +971,9 @@ impl App for Window {
                         }
                     }
                 }
+            }
+            if self.picking {
+                self.studio.batch_marks(&self.ed, f, r);
             }
             if let Some(Box2(x, y, w, h)) = self.tools.frame_bounds(&self.ed)
                 && let Some((_, clip)) = self.ed.view.paper()
@@ -911,6 +1023,28 @@ impl App for Window {
                     );
                 }
             }
+            if let Some((paper, clip)) = self.ed.view.paper()
+                && self.ed.group.len() > 1
+            {
+                f.within(rect(clip), |f| {
+                    for b in self
+                        .ed
+                        .page()
+                        .bubbles
+                        .iter()
+                        .filter(|v| self.ed.group.contains(&v.id))
+                    {
+                        let x = paper.0 + paper.2 * b.center[0] as f32;
+                        let y = paper.1 + paper.3 * b.center[1] as f32;
+                        f.rounded(
+                            Rect::new(x - 6., y - 6., 12., 12.),
+                            6.,
+                            Color::hex(0xffffff),
+                        );
+                        f.rounded(Rect::new(x - 4., y - 4., 8., 8.), 4., Color::hex(0x086ee0));
+                    }
+                });
+            }
             if let Some((_, tail)) = self.ed.handles()
                 && let Some((_, clip)) = self.ed.view.paper()
             {
@@ -926,7 +1060,14 @@ impl App for Window {
                                 f.rect(Rect::new(x + (u - x) * t, y + (v - y) * t, 1.3, 1.3), blue)
                             }
                         }
-                        for (x, y) in &points[..4] {
+                        let sticker = self
+                            .ed
+                            .selected
+                            .is_some_and(|k| self.ed.page().bubbles[k].sticker.is_some());
+                        for (x, y) in points[..4]
+                            .iter()
+                            .chain(points[5..].iter().take(if sticker { 4 } else { 0 }))
+                        {
                             f.rect(Rect::new(x - 4., y - 4., 8., 8.), blue);
                             f.rect(Rect::new(x - 3., y - 3., 6., 6.), Color::hex(0xffffff))
                         }
@@ -950,7 +1091,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 05")
+    let options = Options::new("Manga Atelier  /  CPUI · 06")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1101,6 +1242,27 @@ mod tests {
         empty.undo(false);
         assert_eq!(empty.page().bubbles[0].style.as_ref(), Some(&start));
         empty.edit(false, |b| b.style.as_mut().unwrap().rotation = 33);
+        let edge = empty.transform_points().unwrap()[6];
+        let anchor = empty.transform_points().unwrap()[8];
+        assert!(empty.grab(edge.0, edge.1));
+        empty.motion(edge.0 + 60., edge.1 + 10.);
+        empty.end_drag();
+        let fixed = empty.transform_points().unwrap()[8];
+        assert!((anchor.0 - fixed.0).hypot(anchor.1 - fixed.1) < 2.);
+        empty.undo(false);
+        empty.add();
+        empty.edit(false, |b| b.center = [0.25, 0.22]);
+        empty.select_object(0, true);
+        assert_eq!(empty.group.len(), 2);
+        empty.align_group(0, 0);
+        assert_eq!(
+            empty.page().bubbles[0].center[0],
+            empty.page().bubbles[1].center[0]
+        );
+        empty.undo(false);
+        empty.undo(false);
+        empty.undo(false);
+        empty.selected = Some(0);
         assert!(empty.checkpoint());
         let target = empty.revision;
         empty.remove_bubble();
@@ -1158,6 +1320,39 @@ mod tests {
             assert_eq!(book.panel().unwrap().candidates.len(), 2);
             book.undo(false);
             assert!(book.panel().unwrap().image.is_none());
+            book.import_many(&files).unwrap();
+            let mut tools = Tools::default();
+            assert_eq!(tools.strip(&book), vec![0, 1, 2]);
+            let image = book.panel().unwrap().image.clone();
+            tools.cycle(&mut book, true);
+            assert_eq!(tools.strip(&book), vec![1, 0, 2]);
+            tools.cycle(&mut book, true);
+            assert_eq!(tools.strip(&book), vec![2, 1, 0]);
+            tools.cycle(&mut book, true);
+            assert_eq!(book.panel().unwrap().image, image);
+            for kind in ["封面", "警告", "篇末关注"] {
+                book.supplement(kind);
+                assert_eq!(book.page().title, kind, "{}", book.error);
+                assert_eq!(book.page().bubbles.len(), 2);
+            }
+            assert_eq!(book.source.book.pages[0].panels[0].image, image);
+            assert_eq!(book.source.book.pages[1].title, "警告");
+            book.view.canvas(&book.source, 900., 790.);
+            book.select_object(0, false);
+            book.select_object(1, true);
+            let original = book.page().bubbles.clone();
+            let paper = book.view.paper().unwrap().0;
+            let x = paper.0 + paper.2 * 0.5;
+            let y = paper.1 + paper.3 * 0.6;
+            assert!(book.grab(x, y));
+            book.motion(x + 20., y + 18.);
+            book.end_drag();
+            for (b, prev) in book.page().bubbles.iter().zip(&original) {
+                assert!((b.center[0] - prev.center[0] - 20. / paper.2 as f64).abs() < 0.001);
+            }
+            book.undo(false);
+            assert_eq!(book.page().bubbles, original);
+            assert!(book.save());
         }
         app.gallery.project();
         for _ in 0..100 {
@@ -1256,9 +1451,13 @@ mod tests {
         ctx.input.down = false;
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut app);
+        let count_before = app.ed.page().bubbles.len();
+        assert!(app.input);
+        ctx.input.push_shortcut(Shortcut::new('b'));
         ctx.input.text.push('雪');
         ctx.frame(&mut screen, &mut app);
         assert!(app.ed.page().bubbles.last().unwrap().text.contains("雪"));
+        assert_eq!(count_before, app.ed.page().bubbles.len());
         app.field_epoch += 1;
         app.ed
             .edit(true, |b| b.text = "下雪了，\n一起走吧。".into());
@@ -1360,6 +1559,59 @@ mod tests {
                     assert_eq!(app.ed.page().artist.as_ref().unwrap().name, "冬日车站");
                     app.ed.undo(false);
                     desk = cpui::Context::new(appearance::palette(false));
+                    app.studio.section = Section::Main;
+                    let here = app.ed.view.index;
+                    let whole = app
+                        .ed
+                        .source
+                        .book
+                        .pages
+                        .iter()
+                        .position(|p| p.whole && !p.panels.is_empty())
+                        .unwrap();
+                    app.ed.navigate(Action::Goto(whole));
+                    app.ed.change(|p| p.guide = Some(0.45));
+                    app.tools.guide_mode = 1;
+                    desk.frame(&mut wide, &mut app);
+                    let page = app.ed.page();
+                    let spec = spec::preview(page, app.ed.panel().unwrap()).unwrap();
+                    let expected =
+                        atelier_native_lab::guide(page, spec.width, spec.height).unwrap();
+                    assert_eq!(
+                        app.tools
+                            .guide_layer
+                            .as_ref()
+                            .unwrap()
+                            .3
+                            .encode_png()
+                            .unwrap(),
+                        expected
+                    );
+                    app.tools.guide_mode = 2;
+                    for _ in 0..18 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(12));
+                    }
+                    snap(&mut wide, "guide.png");
+                    app.tools.guide_mode = 0;
+                    app.ed.undo(false);
+                    app.ed.navigate(Action::Goto(here));
+                    desk.input.push_shortcut(Shortcut::command('p').shift());
+                    for _ in 0..7 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    snap(&mut wide, "commands.png");
+                    desk = cpui::Context::new(appearance::palette(false));
+                    app.studio.section = Section::Batch;
+                    app.studio.toggle_page(app.ed.page());
+                    for _ in 0..38 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    assert!(app.ed.view.overview);
+                    snap(&mut wide, "batch.png");
+                    app.studio.toggle_page(app.ed.page());
                     app.studio.preview_queue(&app.ed);
                     for _ in 0..3 {
                         desk.frame(&mut wide, &mut app);

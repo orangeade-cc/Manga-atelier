@@ -23,6 +23,10 @@ pub struct Preferences {
     pub translate: bool,
     pub online_tags: bool,
     pub sidebar: Option<f32>,
+    pub autosave: Option<u64>,
+    pub favorites: Vec<String>,
+    pub bindings: std::collections::BTreeMap<String, String>,
+    pub aliases: std::collections::BTreeMap<String, String>,
     pub dark: bool,
     pub notes: bool,
     pub layouts: Vec<library::Template>,
@@ -111,7 +115,7 @@ pub enum Section {
     Batch,
     Templates,
     Layers,
-    Commands,
+
     Fonts,
     Versions,
     Roles,
@@ -121,6 +125,8 @@ struct Reply {
     quota: Value,
     result: Result<Option<String>, String>,
 }
+#[path = "batch.rs"]
+mod batch;
 #[path = "preferences_ui.rs"]
 mod preferences_ui;
 #[path = "queue_ui.rs"]
@@ -128,6 +134,7 @@ mod queue_ui;
 pub struct Studio {
     pub options: usize,
     new_gateway: bool,
+    pub alias: String,
     pub cover_cache: library::Covers,
     pub artist_query: String,
     pub artist_more: bool,
@@ -155,7 +162,7 @@ pub struct Studio {
     pub layout_count: usize,
     pub layout_name: String,
     pub role: usize,
-    pub hints: [tags::Hints; 3],
+    pub hints: [tags::Hints; 4],
     pub restore: Option<i64>,
 }
 impl Default for Studio {
@@ -164,6 +171,12 @@ impl Default for Studio {
         Self {
             options: 0,
             new_gateway: false,
+            alias: prefs
+                .route
+                .as_ref()
+                .and_then(|v| prefs.aliases.get(v))
+                .cloned()
+                .unwrap_or_default(),
             cover_cache: Default::default(),
             artist_query: String::new(),
             artist_more: false,
@@ -680,6 +693,9 @@ impl Studio {
                 default_artist: self.prefs.default_artist.clone(),
                 default_style: self.prefs.default_style.clone(),
                 sidebar: self.prefs.sidebar,
+                autosave: self.prefs.autosave,
+                favorites: self.prefs.favorites.clone(),
+                bindings: self.prefs.bindings.clone(),
                 dark: self.prefs.dark,
                 ..Default::default()
             };
@@ -701,6 +717,9 @@ impl Studio {
                 self.prefs.default_artist = v.default_artist;
                 self.prefs.default_style = v.default_style;
                 self.prefs.sidebar = v.sidebar;
+                self.prefs.autosave = v.autosave;
+                self.prefs.favorites = v.favorites;
+                self.prefs.bindings = v.bindings;
                 self.prefs.dark = v.dark;
                 self.save_settings()
             } else {
@@ -885,58 +904,6 @@ impl Studio {
         }
         if !self.requests.is_empty() && ui.button("读取 Agent 任务").clicked() {
             self.submit(ed, "agent")
-        }
-    }
-    pub fn batch(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
-        if ui
-            .button(format!("重画所选 · {}", self.chosen.len()))
-            .primary()
-            .clicked()
-        {
-            self.submit(ed, "chosen")
-        }
-        for (i, p) in ed.source.book.pages.iter().enumerate() {
-            let frames = if p.whole {
-                p.full.as_slice()
-            } else {
-                p.panels.as_slice()
-            };
-            if ui
-                .button(format!("{:02}  {}", i + 1, p.title))
-                .w_fill()
-                .clicked()
-            {
-                let all = frames
-                    .iter()
-                    .all(|f| self.chosen.contains(&(p.id.clone(), f.id.clone())));
-                for f in frames {
-                    let k = (p.id.clone(), f.id.clone());
-                    if all {
-                        self.chosen.remove(&k);
-                    } else {
-                        self.chosen.insert(k);
-                    }
-                }
-            }
-            for group in frames.chunks(6) {
-                ui.row().gap(3).children(|ui| {
-                    for f in group {
-                        let k = (p.id.clone(), f.id.clone());
-                        let on = self.chosen.contains(&k);
-                        let b = ui
-                            .button(frames.iter().position(|v| v.id == f.id).unwrap() + 1)
-                            .w(34)
-                            .small();
-                        if (if on { b.primary() } else { b }).clicked() {
-                            if on {
-                                self.chosen.remove(&k);
-                            } else {
-                                self.chosen.insert(k);
-                            }
-                        }
-                    }
-                });
-            }
         }
     }
 }

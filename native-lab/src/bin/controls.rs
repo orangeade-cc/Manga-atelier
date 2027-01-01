@@ -22,6 +22,11 @@ pub(super) struct Tools {
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
     offset: usize,
+    strips: std::collections::HashMap<(String, String), Vec<String>>,
+    strip_target: Option<(String, String)>,
+    composite: bool,
+    pub guide_mode: usize,
+    pub guide_layer: Option<(usize, u64, usize, atelier_native_lab::Preview)>,
     #[cfg(test)]
     pub candidate_point: Option<(f32, f32)>,
     pub query: String,
@@ -53,6 +58,11 @@ impl Default for Tools {
             image_drag: None,
             thumbs: Default::default(),
             offset: 0,
+            strips: Default::default(),
+            strip_target: None,
+            composite: false,
+            guide_mode: 0,
+            guide_layer: None,
             #[cfg(test)]
             candidate_point: None,
             query: String::new(),
@@ -74,6 +84,56 @@ impl Default for Tools {
     }
 }
 impl Tools {
+    // The storage layer moves the adopted take to the front. Keep its visual slot.
+    pub(super) fn strip(&mut self, ed: &Editor) -> Vec<usize> {
+        let Some(f) = ed.panel() else { return vec![] };
+        let Some(name) = &f.image else { return vec![] };
+        let target = (ed.page().id.clone(), f.id.clone());
+        let changed = self.strip_target.as_ref() != Some(&target);
+        if changed {
+            self.strip_target = Some(target.clone());
+        }
+        let previous = self.strips.entry(target).or_default();
+        let mut slots = std::collections::HashMap::<_, Vec<_>>::new();
+        let keys: Vec<_> = std::iter::once((name, f.crop, f.generation.as_ref()))
+            .chain(
+                f.candidates
+                    .iter()
+                    .map(|v| (&v.image, v.crop, v.generation.as_ref())),
+            )
+            .map(|(image, crop, g)| format!("{image}:{crop:?}:{:?}", g.map(|v| v.seed)))
+            .collect();
+        for (i, key) in keys.iter().enumerate().rev() {
+            slots.entry(key).or_default().push(i)
+        }
+        let mut order: Vec<_> = previous
+            .iter()
+            .filter_map(|key| slots.get_mut(key)?.pop())
+            .collect();
+        let mut added: Vec<_> = slots.into_values().flatten().collect();
+        added.sort_unstable();
+        order.extend(added);
+        *previous = order.iter().map(|k| keys[*k].clone()).collect();
+        if changed {
+            self.offset = order.iter().position(|slot| *slot == 0).unwrap_or_default() / 4 * 4;
+        }
+        order
+    }
+    pub(super) fn cycle(&mut self, ed: &mut Editor, forward: bool) {
+        let order = self.strip(ed);
+        if order.len() < 2 {
+            return;
+        }
+        let cursor = order.iter().position(|slot| *slot == 0).unwrap();
+        let new = if forward {
+            (cursor + 1) % order.len()
+        } else {
+            (cursor + order.len() - 1) % order.len()
+        };
+        self.offset = new / 4 * 4;
+        ed.choose(order[new] - 1)
+    }
+
     pub fn tick(&mut self, ui: &mut Ui<'_>) {
         if let Some(rx) = &self.progress {
             let done = loop {
@@ -117,6 +177,20 @@ impl Tools {
         {
             ed.remove_page()
         }
+        ui.text("封面与附加页").font_semibold();
+        ui.row().gap(4).w_fill().children(|ui| {
+            for name in ["封面", "警告", "篇末关注"] {
+                if ui
+                    .button(name)
+                    .w_fill()
+                    .small()
+                    .disabled(name == "封面" && ed.panel().is_none_or(|f| f.image.is_none()))
+                    .clicked()
+                {
+                    ed.supplement(name)
+                }
+            }
+        });
         let mut title = ed.page().title.clone();
         *input = ui
             .key(("title", ed.view.index), |ui| {
@@ -170,7 +244,17 @@ impl Tools {
             self.frame_drag = None;
             return false;
         };
-        if self.pan_image || ed.page().whole {
+        if ed.page().whole && !self.pan_image {
+            if down
+                && ui.input().pressed
+                && let Some(Action::Panel(k)) = ed.view.action_at(x, y)
+            {
+                ed.view.active = k;
+                return true;
+            }
+            return false;
+        }
+        if self.pan_image {
             if down && self.image_drag.is_none() && clip.has(x, y) && paper.has(x, y) {
                 if !ed.page().whole {
                     if let Some(Action::Panel(k)) = ed.view.action_at(x, y) {
@@ -442,6 +526,33 @@ impl Tools {
     }
     pub fn refresh(&mut self, ed: &Editor, cache: &Stream) {
         let i = ed.view.index;
+        let guide = self.mode == Mode::Frames
+            && ed.page().whole
+            && ed.page().guide.unwrap_or_default() > 0.
+            && !ed.view.overview
+            && self.guide_mode > 0;
+        if !guide {
+            self.guide_layer = None
+        } else if self
+            .guide_layer
+            .as_ref()
+            .is_none_or(|v| (v.0, v.1, v.2) != (i, ed.generation, self.guide_mode))
+        {
+            self.guide_layer = None;
+            if let Some(panel) = ed.panel()
+                && let Ok(g) = spec::preview(ed.page(), panel)
+                && let Ok(bytes) = atelier_native_lab::guide(ed.page(), g.width, g.height)
+                && let Ok(mut pix) = atelier_native_lab::Preview::decode_png(&bytes)
+            {
+                if self.guide_mode == 2 {
+                    for px in pix.data_mut().as_chunks_mut::<4>().0 {
+                        let a = 255 - px[0];
+                        px.copy_from_slice(&[0, a / 2, a, a]);
+                    }
+                }
+                self.guide_layer = Some((i, ed.generation, self.guide_mode, pix))
+            }
+        }
         let key = (i, ed.generation, self.mode);
         if ed.view.overview
             || !self.brush()
@@ -699,13 +810,28 @@ fn frames(
             }
             ui.text("").w_fill();
         } else {
-            ui.text("生图方式").w_fill().font_semibold();
+            if ui
+                .button(if tools.pan_image {
+                    "移图 ✓"
+                } else {
+                    "移图"
+                })
+                .icon(Icon::Crop)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                tools.pan_image = !tools.pan_image
+            }
+            ui.text("").w_fill();
         }
         if ui.segmented(&mut whole).small().children(|g| {
             g.item(false, "逐格");
             g.item(true, "整页");
         }) {
             tools.offset = 0;
+            tools.pan_image = false;
+            tools.guide_mode = 0;
             if whole {
                 ed.change(|p| {
                     if p.full.is_none() {
@@ -736,7 +862,20 @@ fn frames(
         if guide != ed.page().guide.unwrap_or_default() {
             ed.change(|p| p.guide = (guide > 0.).then_some(guide))
         }
-    } else {
+        if guide > 0. {
+            ui.segmented(&mut tools.guide_mode)
+                .small()
+                .w_fill()
+                .children(|g| {
+                    g.item(0, "成图");
+                    g.item(1, "引导图");
+                    g.item(2, "叠加对照");
+                });
+        } else {
+            tools.guide_mode = 0
+        }
+    }
+    {
         for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
             ui.row().gap(4).items_center().children(|ui| {
                 ui.text("画格").muted();
@@ -798,8 +937,45 @@ fn frames(
         ed.frame_edit(|t| t.prompt = text);
         studio.changed(ed, false)
     }
+    if ed.page().whole
+        && let Some(local) = ed.page().panels.get(ed.view.active).cloned()
+    {
+        let k = ed.view.active;
+        let mut draft = local.prompt.clone();
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text(format!("第 {} 格 · 局部描述", k + 1))
+                .font_semibold()
+                .w_fill();
+            ui.copy_button(&draft);
+        });
+        let focus = ui
+            .key(("local", i, &local.id, epoch), |ui| {
+                ui.textarea(&mut draft).h(70).response()
+            })
+            .focused();
+        *input |= focus;
+        studio.hints[3].show(ui, &mut draft, &studio.prefs, &model, focus);
+        if draft != local.prompt {
+            ed.change(|p| p.panels[k].prompt = draft);
+            studio.changed(ed, true)
+        }
+        if tools.negative {
+            let mut neg = local.negative.clone();
+            ui.text("局部负面词").muted();
+            *input |= ui
+                .key(("local-neg", i, k, epoch), |ui| {
+                    ui.textarea(&mut neg).h(48).response()
+                })
+                .focused();
+            if neg != local.negative {
+                ed.change(|p| p.panels[k].negative = neg);
+                studio.changed(ed, true)
+            }
+        }
+    }
     if f.image.is_some() && !f.candidates.is_empty() {
-        let count = f.candidates.len() + 1;
+        let order = tools.strip(ed);
+        let count = order.len();
         tools.offset = tools.offset.min((count - 1) / 4 * 4);
         ui.row().w_fill().items_center().gap(5).children(|ui| {
             ui.text(format!("候选稿   {count}"))
@@ -818,7 +994,7 @@ fn frames(
             }
         });
         ui.row().w_fill().gap(5).children(|ui| {
-            for k in tools.offset..(tools.offset + 4).min(count) {
+            for &k in order.iter().skip(tools.offset).take(4) {
                 let name = if k == 0 {
                     f.image.as_ref().unwrap()
                 } else {
@@ -990,6 +1166,64 @@ fn frames(
         if scene_negative != ed.page().scene_negative {
             ed.change(|p| p.scene_negative = scene_negative);
             studio.changed(ed, true)
+        }
+    }
+    if ui
+        .button("组合预览")
+        .icon(if tools.composite {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        })
+        .small()
+        .ghost()
+        .w_fill()
+        .clicked()
+    {
+        tools.composite = !tools.composite;
+    }
+    if tools.composite {
+        match spec::preview(ed.page(), &f) {
+            Err(err) => {
+                ui.text(err).muted();
+            }
+            Ok(g) => {
+                let bg = ui.theme().surface;
+                ui.column()
+                    .w_fill()
+                    .rounded_md()
+                    .bg(bg)
+                    .gap(6)
+                    .p(10)
+                    .children(|ui| {
+                        ui.text(format!(
+                            "{} · {} × {} · {} 步",
+                            library::model_name(&g.model),
+                            g.width,
+                            g.height,
+                            g.steps
+                        ))
+                        .font_semibold();
+                        for (label, content) in std::iter::once(("正词", &g.prompt))
+                            .chain(std::iter::once(("负词", &g.negative)))
+                            .chain(g.anchors.iter().flat_map(|a| {
+                                [
+                                    (a.role.name.as_str(), &a.role.prompt),
+                                    ("角色负词", &a.role.negative),
+                                ]
+                            }))
+                        {
+                            if content.is_empty() {
+                                continue;
+                            }
+                            ui.row().w_fill().items_center().children(|ui| {
+                                ui.text(label).muted().w_fill();
+                                ui.copy_button(content);
+                            });
+                            ui.text(content).text_size(13);
+                        }
+                    });
+            }
         }
     }
     if let Some(g) = &f.generation {

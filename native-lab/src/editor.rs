@@ -64,6 +64,7 @@ impl Step {
 }
 enum TransformDrag {
     Scale(f32),
+    Resize([f32; 2]),
     Rotate(f32),
 }
 struct Drag {
@@ -78,6 +79,8 @@ pub struct Editor {
     pub source: Source,
     pub view: View,
     pub selected: Option<usize>,
+    pub group: std::collections::BTreeSet<String>,
+    pub autosave_minutes: u64,
     pub revision: i64,
     pub generation: u64,
     pub error: String,
@@ -147,6 +150,8 @@ impl Editor {
             drag: None,
             typing: None,
             selected: None,
+            group: Default::default(),
+            autosave_minutes: 5,
         };
         ed.publish(true);
         Ok(ed)
@@ -240,6 +245,7 @@ impl Editor {
         }
     }
     pub fn undo(&mut self, redo: bool) {
+        self.group.clear();
         self.end_drag();
         self.typing = None;
         let i = self.view.index;
@@ -295,6 +301,7 @@ impl Editor {
         self.changed(before, join);
     }
     pub fn add(&mut self) {
+        self.group.clear();
         self.end_drag();
         self.typing = None;
         let p = &mut self.source.book.pages[self.view.index];
@@ -326,6 +333,7 @@ impl Editor {
         self.end_drag();
         self.typing = None;
         if !matches!(action, Action::Zoom(_) | Action::Fit) {
+            self.group.clear();
             self.selected = None
         }
         self.view.apply(action, self.source.book.pages.len());
@@ -363,7 +371,82 @@ impl Editor {
             )),
         ))
     }
-    pub fn transform_points(&self) -> Option<[(f32, f32); 5]> {
+    pub fn select_object(&mut self, idx: usize, extend: bool) {
+        self.end_drag();
+        if !extend {
+            self.group.clear();
+            self.selected = Some(idx);
+            return;
+        }
+        if let Some(old) = self.selected
+            && let Some(v) = self.page().bubbles.get(old)
+        {
+            self.group.insert(v.id.clone());
+        }
+        let Some(b) = self.page().bubbles.get(idx) else {
+            return;
+        };
+        let id = b.id.clone();
+        if !self.group.insert(id.clone()) {
+            self.group.remove(&id);
+            self.selected = self
+                .page()
+                .bubbles
+                .iter()
+                .position(|v| self.group.contains(&v.id));
+        } else {
+            self.selected = Some(idx)
+        }
+        if self.group.len() < 2 {
+            self.group.clear();
+        }
+    }
+    pub fn align_group(&mut self, axis: usize, edge: i32) {
+        let ids = self.group.clone();
+        self.change(|p| {
+            let denom = if axis == 0 { p.width } else { p.height } as f64;
+            let mut edges = vec![];
+            for (k, b) in p.bubbles.iter().enumerate() {
+                if !ids.contains(&b.id) || b.hidden || b.locked {
+                    continue;
+                }
+                let l = Layout::new(b);
+                let (sin, cos) = b
+                    .style
+                    .as_ref()
+                    .map_or(0., |v| v.rotation as f32)
+                    .to_radians()
+                    .sin_cos();
+                let half = if axis == 0 {
+                    l.rx * cos.abs() + l.ry * sin.abs()
+                } else {
+                    l.rx * sin.abs() + l.ry * cos.abs()
+                } as f64
+                    / denom;
+                edges.push((k, b.center[axis], half));
+            }
+            let min = edges
+                .iter()
+                .map(|(_, c, h)| c - h)
+                .fold(f64::INFINITY, f64::min);
+            let max = edges
+                .iter()
+                .map(|(_, c, h)| c + h)
+                .fold(f64::NEG_INFINITY, f64::max);
+            for (k, c, h) in edges {
+                let b = &mut p.bubbles[k];
+                let target = match edge {
+                    -1 => min + h,
+                    1 => max - h,
+                    _ => (min + max) * 0.5,
+                }
+                .clamp(0., 1.);
+                b.center[axis] = target;
+                b.tail[axis] = (b.tail[axis] + target - c).clamp(0., 1.);
+            }
+        });
+    }
+    pub fn transform_points(&self) -> Option<[(f32, f32); 9]> {
         let b = self.page().bubbles.get(self.selected?)?;
         let (rect, _) = self.handles()?;
         let (cx, cy) = (rect.0 + rect.2 / 2., rect.1 + rect.3 / 2.);
@@ -381,6 +464,10 @@ impl Editor {
                 (rx, ry),
                 (-rx, ry),
                 (rx + 13., -ry - 13.),
+                (0., -ry),
+                (rx, 0.),
+                (0., ry),
+                (-rx, 0.),
             ]
             .map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos)),
         )
@@ -398,12 +485,32 @@ impl Editor {
             .is_some_and(|(a, b)| (x - a).hypot(y - b) <= 12.);
         let transform = if !tail
             && let Some(points) = self.transform_points()
-            && let Some(k) = points.iter().position(|(u, v)| (x - u).hypot(y - v) < 8.)
+            && let Some(k) = points
+                .iter()
+                .take(
+                    if self
+                        .selected
+                        .is_some_and(|k| self.page().bubbles[k].sticker.is_some())
+                    {
+                        9
+                    } else {
+                        5
+                    },
+                )
+                .position(|(u, v)| (x - u).hypot(y - v) < 8.)
             && let Some((r, _)) = self.handles()
         {
             let (u, v) = (x - r.0 - r.2 / 2., y - r.1 - r.3 / 2.);
             if k == 4 {
                 Some(TransformDrag::Rotate(v.atan2(u)))
+            } else if self
+                .selected
+                .is_some_and(|k| self.page().bubbles[k].sticker.is_some())
+            {
+                Some(TransformDrag::Resize([
+                    points[k].0 - r.0 - r.2 / 2.,
+                    points[k].1 - r.1 - r.3 / 2.,
+                ]))
             } else {
                 Some(TransformDrag::Scale(u.hypot(v).max(1.)))
             }
@@ -437,8 +544,12 @@ impl Editor {
                 });
         }
         let Some(id) = self.selected else {
+            self.group.clear();
             return false;
         };
+        if !self.group.contains(&self.page().bubbles[id].id) {
+            self.group.clear();
+        }
         let b = &self.page().bubbles[id];
         if b.locked {
             return false;
@@ -480,6 +591,18 @@ impl Editor {
                             - 180.;
                     next.rotation = degrees.round() as i16
                 }
+                TransformDrag::Resize([vx, vy]) => {
+                    let c = drag.before.bubbles[id].center;
+                    let dx = x - paper.0 - paper.2 * c[0] as f32 + vx;
+                    let dy = y - paper.1 - paper.3 * c[1] as f32 + vy;
+                    let scale = (dx * vx + dy * vy) / (2. * (vx * vx + vy * vy)).max(1.);
+                    next.size = ((original.size as f32 * scale).round() as u16).clamp(6, 16384);
+                    let delta = next.size as f64 / original.size.max(1) as f64 - 1.;
+                    b.center = [
+                        (c[0] + delta * (*vx / paper.2) as f64).clamp(0., 1.),
+                        (c[1] + delta * (*vy / paper.3) as f64).clamp(0., 1.),
+                    ];
+                }
                 TransformDrag::Scale(radius) => {
                     next.size = ((original.size as f32 * u.hypot(v) / radius).round() as u16)
                         .clamp(6, if b.sticker.is_some() { 16384 } else { 512 })
@@ -507,7 +630,31 @@ impl Editor {
             self.original
                 .entry(i)
                 .or_insert_with(|| drag.before.clone());
-            *slot = pos;
+            if !drag.tail
+                && self.group.len() > 1
+                && self.group.contains(&drag.before.bubbles[id].id)
+            {
+                let members = drag
+                    .before
+                    .bubbles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| !v.hidden && !v.locked && self.group.contains(&v.id))
+                    .collect::<Vec<_>>();
+                for axis in 0..2 {
+                    let mut delta = pos[axis] - drag.before.bubbles[id].center[axis];
+                    for (_, v) in &members {
+                        delta = delta.clamp(-v.center[axis], 1. - v.center[axis]);
+                    }
+                    for (k, v) in &members {
+                        let obj = &mut self.source.book.pages[i].bubbles[*k];
+                        obj.center[axis] = v.center[axis] + delta;
+                        obj.tail[axis] = (v.tail[axis] + delta).clamp(0., 1.);
+                    }
+                }
+            } else {
+                *slot = pos;
+            }
             self.touch();
         }
     }
@@ -880,6 +1027,12 @@ impl Editor {
         }
     }
     pub fn insert(&mut self, copy: bool) {
+        self.insert_at(copy, None)
+    }
+    pub fn supplement(&mut self, title: &str) {
+        self.insert_at(false, Some(title))
+    }
+    fn insert_at(&mut self, copy: bool, special: Option<&str>) {
         let mut p = self.page().clone();
         p.id = (1..)
             .map(|i| format!("page-{i}"))
@@ -904,7 +1057,71 @@ impl Editor {
             p.panels
                 .push(blank_panel("panel-1".into(), [0., 0., 1., 1.]));
         }
-        let i = self.view.index + 1;
+        let mut i = self.view.index + 1;
+        if let Some(kind) = special {
+            p.title = kind.into();
+            p.panels.clear();
+            let width = p.width;
+            let mut line = |text: &str, y: f64, size: u32, color: &str| {
+                let mut style = default_style();
+                style.shape = Shape::Text;
+                style.tail = false;
+                style.horizontal = true;
+                style.size = ((width as f64 * size as f64 / 832.).round().clamp(6., 512.)) as _;
+                style.color = color.into();
+                style.wrap = Some(24);
+                p.bubbles.push(Bubble {
+                    id: format!("text-{}", p.bubbles.len() + 1),
+                    text: text.into(),
+                    center: [0.5, y],
+                    tail: [0.5, y],
+                    style: Some(style),
+                    locked: false,
+                    hidden: false,
+                    sticker: None,
+                    ratio: None,
+                    opacity: None,
+                });
+            };
+            match kind {
+                "封面" => {
+                    let Some(src) = self.panel().filter(|f| f.image.is_some()) else {
+                        return;
+                    };
+                    let mut f = blank_panel("cover".into(), [0., 0., 1., 1.]);
+                    f.image = src.image.clone();
+                    f.crop = src.crop;
+                    f.border = Some(0);
+                    p.panels.push(f);
+                    line(&self.source.book.title, 0.16, 76, "#ffffff");
+                    line("第 01 话", 0.9, 32, "#ffffff");
+                    i = 0;
+                }
+                "警告" => {
+                    i = usize::from(self.source.book.pages[0].title == "封面");
+                    line("阅前提示", 0.28, 55, "#9f3639");
+                    line(
+                        "本作含敏感内容。
+请酌情阅读。",
+                        0.5,
+                        32,
+                        "#1e2739",
+                    );
+                }
+                "篇末关注" => {
+                    i = self.source.book.pages.len();
+                    line("感谢阅读", 0.34, 60, "#1e2739");
+                    line(
+                        "关注作者
+获取下期更新",
+                        0.6,
+                        34,
+                        "#315fda",
+                    );
+                }
+                _ => return,
+            }
+        }
         let before = self.source.book.pages.get(i).map(|p| p.id.clone());
         self.sequence(Operation::InsertPage { before, page: p }, i)
     }
@@ -1002,15 +1219,15 @@ impl Editor {
     }
     pub fn save_in(&self) -> Option<Duration> {
         self.dirty_since.map(|t| {
-            Duration::from_secs(300)
+            Duration::from_secs(self.autosave_minutes.clamp(1, 30) * 60)
                 .saturating_sub(t.elapsed())
                 .max(Duration::from_millis(100))
         })
     }
     pub fn due(&self) -> bool {
-        self.dirty_since
-            .is_some_and(|t| t.elapsed() >= Duration::from_secs(300))
-            && !self.held()
+        self.dirty_since.is_some_and(|t| {
+            t.elapsed() >= Duration::from_secs(self.autosave_minutes.clamp(1, 30) * 60)
+        }) && !self.held()
     }
     pub fn save(&mut self) -> bool {
         self.end_drag();

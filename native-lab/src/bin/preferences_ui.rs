@@ -17,6 +17,7 @@ impl Studio {
             ("工作台", Icon::Palette),
             ("提示词与 Agent", Icon::PenTool),
             ("偏好文件", Icon::FolderOpen),
+            ("快捷键", Icon::Edit),
         ];
         if ui.dialog_dismissed("preferences") {
             self.secret.clear();
@@ -73,6 +74,27 @@ impl Studio {
                                     });
                                 });
                                 group(ui, |ui| {
+                                    let mut period = self.prefs.autosave.unwrap_or(5);
+                                    ui.row().gap(10).w_fill().items_center().children(|ui| {
+                                        ui.text("自动保存工作稿").w_fill();
+                                        if ui
+                                            .select(
+                                                &mut period,
+                                                &[
+                                                    (1, "每 1 分钟"),
+                                                    (3, "每 3 分钟"),
+                                                    (5, "每 5 分钟"),
+                                                    (10, "每 10 分钟"),
+                                                    (15, "每 15 分钟"),
+                                                ],
+                                            )
+                                            .w(156)
+                                            .changed()
+                                        {
+                                            self.prefs.autosave = Some(period);
+                                            changed = true;
+                                        }
+                                    });
                                     let mut width = self.prefs.sidebar.unwrap_or(side);
                                     ui.row().items_center().w_fill().children(|ui| {
                                         ui.text("属性面板").w_fill();
@@ -118,6 +140,9 @@ impl Studio {
                                         .changed();
                                 });
                             }
+                            4 => {
+                                changed |= commands::preferences(&mut self.prefs, ui);
+                            }
                             _ => group(ui, |ui| {
                                 ui.text(format!(
                                     "画师串  {}     角色  {}     自定义模板  {}",
@@ -140,6 +165,19 @@ impl Studio {
         });
     }
 
+    fn store_alias(&mut self) {
+        let url = self.url.trim();
+        if url.is_empty() || manga_nai::address(Some(url)).is_err() {
+            return;
+        }
+        if self.alias.trim().is_empty() {
+            self.prefs.aliases.remove(url);
+        } else {
+            self.prefs
+                .aliases
+                .insert(url.to_owned(), self.alias.trim().to_owned());
+        }
+    }
     fn channel(&mut self, ui: &mut Ui<'_>) {
         let busy = self.busy();
         group(ui, |ui| {
@@ -149,7 +187,12 @@ impl Studio {
                 self.url.clone()
             };
             let mut routes = vec![(String::new(), "NovelAI 官方".to_string())];
-            routes.extend(self.prefs.gateways.iter().map(|a| (a.clone(), a.clone())));
+            routes.extend(
+                self.prefs
+                    .gateways
+                    .iter()
+                    .map(|a| (a.clone(), self.prefs.aliases.get(a).unwrap_or(a).clone())),
+            );
             ui.row().w_fill().items_center().gap(10).children(|ui| {
                 ui.text("已存渠道");
                 if ui
@@ -159,10 +202,12 @@ impl Studio {
                     .changed()
                 {
                     self.new_gateway = false;
+                    self.alias = self.prefs.aliases.get(&pick).cloned().unwrap_or_default();
                     self.url = pick;
                     self.secret.clear()
                 }
                 if mini(ui, "添加网关", Icon::Plus, busy) {
+                    self.alias.clear();
                     self.new_gateway = true;
                     self.url.clear();
                     self.secret.clear();
@@ -181,6 +226,22 @@ impl Studio {
             {
                 self.secret.clear()
             }
+            if self.new_gateway || !self.url.is_empty() {
+                ui.row().gap(6).items_center().w_fill().children(|ui| {
+                    ui.text_input(&mut self.alias)
+                        .placeholder("渠道名称")
+                        .w_fill();
+                    if ui
+                        .button("保存名称")
+                        .small()
+                        .disabled(!self.prefs.gateways.contains(&self.url))
+                        .clicked()
+                    {
+                        self.store_alias();
+                        self.save_settings()
+                    }
+                });
+            }
             ui.text_input(&mut self.secret)
                 .password()
                 .placeholder("API Key · 留空沿用此渠道的已存凭据")
@@ -193,6 +254,7 @@ impl Studio {
                     .clicked()
                 {
                     self.new_gateway = false;
+                    self.store_alias();
                     self.connect((!self.url.trim().is_empty()).then(|| self.url.trim().to_owned()));
                 }
                 if ui
@@ -204,8 +266,15 @@ impl Studio {
                     )
                     .clicked()
                 {
+                    self.prefs.aliases.remove(&self.url);
                     self.prefs.gateways.retain(|v| v != &self.url);
                     self.url = self.prefs.route.clone().unwrap_or_default();
+                    self.alias = self
+                        .prefs
+                        .aliases
+                        .get(&self.url)
+                        .cloned()
+                        .unwrap_or_default();
                     self.secret.clear();
                     self.save_settings()
                 }

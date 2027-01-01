@@ -17,6 +17,7 @@ pub struct Reader {
     images: HashMap<usize, Preview>,
     requests: Option<(usize, Receiver<Result<Preview, String>>)>,
     visible: Vec<(usize, Box2)>,
+    single: bool,
     offset: f32,
     width: f32,
     first: Option<usize>,
@@ -91,6 +92,7 @@ impl Reader {
             images: HashMap::new(),
             requests: None,
             visible: vec![],
+            single: false,
             offset: 0.,
             width: 680.,
             first: Some(i),
@@ -210,11 +212,26 @@ impl Reader {
             }
         }
         jump |= self.first.is_some();
-        let width = self.width.min(w - 24.);
+        let single_page = self.first.unwrap_or(j);
+        let page = &self.pages[single_page];
+        let width = if self.single {
+            self.width
+                .min(w - 24.)
+                .min((h - 24.) * page.width as f32 / page.height as f32)
+        } else {
+            self.width.min(w - 24.)
+        };
         let mut total = 0.;
         self.visible.clear();
         for (i, p) in self.pages.iter().enumerate() {
+            if self.single && i != single_page {
+                continue;
+            }
             let height = width * p.height as f32 / p.width as f32;
+            if self.single {
+                total = (h - height) * 0.5;
+                j = i;
+            }
             if self.first == Some(i) {
                 self.offset = total
             }
@@ -290,9 +307,27 @@ impl Reader {
                 {
                     self.exit = Some(i)
                 }
-                ui.heading(format!("{:02} / {}", i + 1, self.pages.len()));
+                if ui.segmented(&mut self.single).w_fill().children(|g| {
+                    g.item(false, "连续阅读");
+                    g.item(true, "单页");
+                }) {
+                    self.first = Some(i)
+                }
+                ui.row().items_center().w_fill().children(|ui| {
+                    if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {
+                        self.first = Some(i - 1)
+                    }
+                    ui.text(format!("{:02} / {}", i + 1, self.pages.len()))
+                        .w_fill()
+                        .font_semibold();
+                    if mini(ui, "下一页", Icon::ChevronRight, i + 1 >= self.pages.len()) {
+                        self.first = Some(i + 1)
+                    }
+                });
                 ui.text(&self.pages[i].title);
-                ui.slider(&mut self.width, 300.0..=w).w_fill();
+                if ui.slider(&mut self.width, 300.0..=w).w_fill().changed() {
+                    self.first = Some(i)
+                }
                 if loose {
                     ui.text(format!("笔径  {} px", self.brush));
                     ui.slider(&mut self.brush, 2..=300).w_fill();

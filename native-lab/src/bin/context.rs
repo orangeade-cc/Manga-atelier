@@ -1,0 +1,161 @@
+use super::*;
+impl Window {
+    pub(super) fn copy_picture(&mut self, ui: &mut Ui<'_>) {
+        let Some(panel) = self.ed.panel() else { return };
+        let Some(name) = &panel.image else { return };
+        let png = if panel.crop.is_some() {
+            atelier_native_lab::media::crop_data(
+                &self.ed.root.join("assets").join(name),
+                panel.crop,
+            )
+            .ok()
+            .map(|v| v.0)
+        } else {
+            atelier_native_lab::original_png(&self.ed.root, name)
+        };
+        if let Some(image) = png.and_then(cpui::ClipboardImage::from_png) {
+            ui.copy_image(image);
+            self.copied = None;
+        } else {
+            self.ed.error = "图片读取失败".into()
+        }
+    }
+    pub(super) fn context(&mut self, ui: &mut Ui<'_>, hit: &cpui::Response) {
+        if ui.input().secondary
+            && hit.hovered()
+            && let Some((x, y)) = ui.pointer()
+        {
+            self.context_target = self.ed.view.action_at(x, y);
+            if !matches!(self.context_target, Some(Action::Goto(_))) {
+                let bubble = self.tools.mode == Mode::Edit && self.ed.grab(x, y);
+                self.ed.end_drag();
+                if !bubble && let Some(Action::Panel(k)) = self.context_target {
+                    self.ed.navigate(Action::Panel(k))
+                }
+            }
+        }
+        ui.context_menu(hit).children(|ui| {
+            if let Some(Action::Goto(i)) = self.context_target {
+                if i >= self.ed.source.book.pages.len() {
+                    return;
+                }
+                if ui.menu_item("打开此页").icon(Icon::Eye).clicked() {
+                    self.ed.navigate(Action::Goto(i))
+                }
+                if ui.menu_item("在后面插入新页").icon(Icon::Plus).clicked() {
+                    self.ed.navigate(Action::Goto(i));
+                    self.ed.insert(false)
+                }
+                if ui.menu_item("复制此页").icon(Icon::Files).clicked() {
+                    self.ed.navigate(Action::Goto(i));
+                    self.ed.insert(true)
+                }
+                if ui
+                    .menu_item("留版并删除此页")
+                    .icon(Icon::Trash)
+                    .disabled(self.ed.source.book.pages.len() < 2)
+                    .clicked()
+                {
+                    self.ed.navigate(Action::Goto(i));
+                    self.ed.remove_page()
+                }
+                return;
+            }
+            if self.tools.mode == Mode::Edit
+                && let Some(k) = self.ed.selected
+                && let Some(b) = self.ed.page().bubbles.get(k).cloned()
+            {
+                if ui.menu_item("复制对象").icon(Icon::Files).clicked() {
+                    self.copied = Some((Some(b.clone()), None));
+                }
+                if ui.menu_item("创建副本").icon(Icon::Plus).clicked() {
+                    self.ed.duplicate();
+                    self.field_epoch += 1
+                }
+                if ui.menu_item("置于顶层").icon(Icon::Layers).clicked() {
+                    self.ed.change(|p| {
+                        if p.stack.is_empty() || p.whole {
+                            let value = p.bubbles.remove(k);
+                            p.bubbles.push(value);
+                        } else {
+                            for id in p
+                                .panels
+                                .iter()
+                                .map(|f| &f.id)
+                                .chain(p.bubbles.iter().map(|b| &b.id))
+                            {
+                                if !p.stack.contains(id) {
+                                    p.stack.push(id.clone())
+                                }
+                            }
+                            p.stack.retain(|id| id != &b.id);
+                            p.stack.push(b.id.clone())
+                        }
+                    });
+                    self.ed.selected = self.ed.page().bubbles.iter().position(|v| v.id == b.id);
+                }
+                if ui.menu_item("锁定").clicked() {
+                    self.ed.change(|p| p.bubbles[k].locked = true);
+                    self.ed.selected = None
+                }
+                if ui.menu_item("删除对象").icon(Icon::Trash).clicked() {
+                    self.ed.remove_bubble()
+                }
+            } else if matches!(self.context_target, Some(Action::Panel(_))) || self.ed.page().whole
+            {
+                if ui
+                    .menu_item(if self.ed.page().whole {
+                        "重抽整页"
+                    } else {
+                        "重抽本格"
+                    })
+                    .icon(Icon::Play)
+                    .clicked()
+                {
+                    self.tools.switch(&mut self.ed, Mode::Frames);
+                    self.studio.section = Section::Main;
+                    self.studio.submit(&self.ed, "manual")
+                }
+                if ui.menu_item("替换图片…").icon(Icon::Image).clicked() {
+                    ui.show_file_dialog(
+                        "replace",
+                        cpui::FileDialog::open_file()
+                            .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
+                    );
+                }
+                let missing = self.ed.panel().is_none_or(|f| f.image.is_none());
+                if ui
+                    .menu_item("复制图片")
+                    .icon(Icon::Image)
+                    .disabled(missing)
+                    .clicked()
+                {
+                    self.copy_picture(ui)
+                }
+                if ui.menu_item("用这张图做封面").disabled(missing).clicked() {
+                    self.ed.supplement("封面")
+                }
+                if !self.ed.page().whole {
+                    if ui.menu_item("复制画格").icon(Icon::Files).clicked() {
+                        self.copied = Some((None, self.ed.panel().cloned()))
+                    }
+                    if ui.menu_item("创建画格副本").icon(Icon::Plus).clicked() {
+                        self.ed.add_frame(true)
+                    }
+                    if ui.menu_item("删除画格").icon(Icon::Trash).clicked() {
+                        self.ed.delete_frame()
+                    }
+                }
+            }
+            if ui.menu_item("图层").icon(Icon::Layers).clicked() {
+                self.studio.section = Section::Layers
+            }
+            if ui.menu_item("分镜模板").icon(Icon::Film).clicked() {
+                self.studio.section = Section::Templates
+            }
+            if ui.menu_item("选页重绘").icon(Icon::Checklist).clicked() {
+                self.studio.section = Section::Batch
+            }
+        });
+    }
+}

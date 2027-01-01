@@ -182,6 +182,14 @@ impl Window {
             .bg(bg)
             .children(|ui| {
                 let ed = &mut self.ed;
+                if self.picking {
+                    ui.heading("全书总览");
+                    ui.text("").w_fill();
+                    if tool(ui, "返回编辑", Icon::ChevronLeft) {
+                        self.studio.section = Section::Main;
+                    }
+                    return;
+                }
                 let i = ed.view.index;
                 let n = ed.source.book.pages.len();
                 if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {

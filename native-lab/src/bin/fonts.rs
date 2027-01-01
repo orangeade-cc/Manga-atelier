@@ -13,7 +13,7 @@ impl Fonts {
         self.names = media::font_names();
         self.query.clear()
     }
-    pub fn ui(&mut self, ed: &mut Editor, ui: &mut Ui<'_>, input: &mut bool) {
+    pub fn ui(&mut self, ed: &mut Editor, studio: &mut Studio, ui: &mut Ui<'_>, input: &mut bool) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
@@ -42,19 +42,44 @@ impl Fonts {
             .and_then(|k| ed.page().bubbles.get(k))
             .and_then(|b| b.style.as_ref()?.font.clone())
             .unwrap_or_else(|| "微软雅黑".into());
-        for name in ["微软雅黑", "宋体", "黑体", "楷体", "Arial"]
+        let mut names = ["微软雅黑", "宋体", "黑体", "楷体", "Arial"]
             .into_iter()
             .chain(self.names.iter().map(String::as_str))
-        {
+            .collect::<Vec<_>>();
+        names.sort_by_key(|v| !studio.prefs.favorites.iter().any(|name| name == v));
+        for name in names {
             if !name.to_lowercase().contains(&self.query.to_lowercase()) {
                 continue;
             }
-            let b = ui.button(name).w_fill();
-            if (if selected == name { b.primary() } else { b }).clicked() {
-                ed.edit(false, |b| {
-                    b.style.get_or_insert_with(default_style).font = Some(name.to_owned())
+            ui.row().gap(6).w_fill().items_center().children(|ui| {
+                let b = ui.button(name).w_fill();
+                if (if selected == name {
+                    b.primary()
+                } else {
+                    b.ghost()
                 })
-            }
+                .clicked()
+                {
+                    ed.edit(false, |b| {
+                        b.style.get_or_insert_with(default_style).font = Some(name.to_owned())
+                    });
+                    studio.section = Section::Main;
+                }
+                let pinned = studio.prefs.favorites.iter().any(|v| v == name);
+                if ui
+                    .button(if pinned { "★" } else { "☆" })
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    if pinned {
+                        studio.prefs.favorites.retain(|v| v != name)
+                    } else {
+                        studio.prefs.favorites.push(name.to_owned())
+                    }
+                    studio.save_settings()
+                }
+            });
         }
         if ui.button("导入字体…").w_fill().clicked() {
             ui.show_file_dialog(
