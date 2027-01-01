@@ -12,6 +12,7 @@ pub struct Shelf {
     gallery: gallery::Gallery,
     reader: Option<Reader>,
     prefs: studio::Preferences,
+    art_covers: library::Covers,
     covers: std::collections::HashMap<PathBuf, Cover>,
     error: String,
     title: String,
@@ -143,6 +144,7 @@ impl Shelf {
                         .clicked()
                         {
                             self.tab = i;
+                            self.filter.clear();
                             self.create = false
                         }
                     }
@@ -220,13 +222,22 @@ impl Shelf {
                     if self.prefs.artists.is_empty() {
                         ui.text("暂无收藏").muted();
                     }
+                    ui.text_input(&mut self.filter)
+                        .placeholder("搜索收藏")
+                        .w_fill();
                     for a in self.prefs.artists.clone() {
-                        ui.row().gap(12).children(|ui| {
-                            ui.text(&a.name);
+                        if !a.name.to_lowercase().contains(&self.filter.to_lowercase()) {
+                            continue;
+                        }
+                        ui.row().w_fill().items_center().gap(12).children(|ui| {
+                            self.art_covers.tile(ui, &self.prefs, &a.name, 60);
+                            ui.text(&a.name).font_semibold().w_fill();
                             if let Some(params) = &a.params {
                                 ui.text(format!(
                                     "{} · {} 步 · CFG {:.1}",
-                                    params.model, params.steps, params.scale
+                                    library::model_name(&params.model),
+                                    params.steps,
+                                    params.scale
                                 ))
                                 .muted();
                             }
@@ -346,6 +357,7 @@ impl App for Shelf {
                 if !win.studio.busy() && !win.tools.busy() && win.ed.save() {
                     self.prefs = studio::Preferences::read();
                     self.covers.clear();
+                    self.art_covers = Default::default();
                     self.window = None;
                     ui.request_repaint()
                 }

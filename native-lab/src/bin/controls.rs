@@ -22,6 +22,8 @@ pub(super) struct Tools {
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
     offset: usize,
+    #[cfg(test)]
+    pub candidate_point: Option<(f32, f32)>,
     pub query: String,
     page_drag: Option<usize>,
     pan: Option<(f32, f32)>,
@@ -51,6 +53,8 @@ impl Default for Tools {
             image_drag: None,
             thumbs: Default::default(),
             offset: 0,
+            #[cfg(test)]
+            candidate_point: None,
             query: String::new(),
             page_drag: None,
             pan: None,
@@ -170,7 +174,8 @@ impl Tools {
             if down && self.image_drag.is_none() && clip.has(x, y) && paper.has(x, y) {
                 if !ed.page().whole {
                     if let Some(Action::Panel(k)) = ed.view.action_at(x, y) {
-                        ed.view.active = k
+                        ed.view.active = k;
+                        self.offset = 0;
                     } else {
                         return false;
                     }
@@ -221,7 +226,8 @@ impl Tools {
             });
             if corner.is_none() {
                 if let Some(Action::Panel(k)) = ed.view.action_at(x, y) {
-                    ed.view.active = k
+                    ed.view.active = k;
+                    self.offset = 0;
                 } else {
                     return false;
                 }
@@ -666,45 +672,41 @@ fn frames(
     studio: &mut Studio,
 ) {
     let i = ed.view.index;
-    if ed.page().whole {
-        if ui.button("整页画稿 · 切换逐格").clicked() {
-            ed.change(|p| p.whole = false);
-            ed.view.active = 0
-        }
-        let mut guide = ed.page().guide.unwrap_or_default();
-        ui.text(format!("构图引导 {:.2}", guide));
-        ui.slider(&mut guide, 0.0..=1.0).w_fill();
-        if guide != ed.page().guide.unwrap_or_default() {
-            ed.change(|p| p.guide = (guide > 0.).then_some(guide))
-        }
-    } else {
-        for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
-            ui.row().gap(4).items_center().children(|ui| {
-                ui.text("画格").muted();
-                for &k in group {
-                    let b = ui.button(k + 1).w(32).small();
-                    if (if ed.view.active == k { b.primary() } else { b }).clicked() {
-                        ed.view.active = k
-                    }
-                }
-            });
-        }
-    }
-
-    if !ed.page().whole {
-        ui.row().gap(4).w_fill().children(|ui| {
+    let mut whole = ed.page().whole;
+    ui.row().w_fill().gap(2).items_center().children(|ui| {
+        if !whole {
             if ui
                 .button(if tools.pan_image {
                     "移图 ✓"
                 } else {
                     "移图"
                 })
+                .icon(Icon::Crop)
                 .small()
+                .ghost()
                 .clicked()
             {
                 tools.pan_image = !tools.pan_image
             }
-            if ui.button("整页").small().outline().clicked() {
+            if super::mini(ui, "添加画格", Icon::Plus, false) {
+                ed.add_frame(false)
+            }
+            if super::mini(ui, "复制格", Icon::Files, ed.panel().is_none()) {
+                ed.add_frame(true)
+            }
+            if super::mini(ui, "删除格", Icon::Trash, ed.panel().is_none()) {
+                ed.delete_frame()
+            }
+            ui.text("").w_fill();
+        } else {
+            ui.text("生图方式").w_fill().font_semibold();
+        }
+        if ui.segmented(&mut whole).small().children(|g| {
+            g.item(false, "逐格");
+            g.item(true, "整页");
+        }) {
+            tools.offset = 0;
+            if whole {
                 ed.change(|p| {
                     if p.full.is_none() {
                         let id = (1..)
@@ -721,26 +723,35 @@ fn frames(
                     }
                     p.whole = true
                 })
+            } else {
+                ed.change(|p| p.whole = false);
+                ed.view.active = 0
             }
-            if ui
-                .button("加格")
-                .icon(Icon::Plus)
-                .icon_size(11)
-                .icon_gap(3)
-                .small()
-                .ghost()
-                .clicked()
-            {
-                ed.add_frame(false)
-            }
-            if super::mini(ui, "复制格", Icon::Files, ed.panel().is_none()) {
-                ed.add_frame(true)
-            }
-            if super::mini(ui, "删除格", Icon::Trash, ed.panel().is_none()) {
-                ed.delete_frame()
-            }
-        });
+        }
+    });
+    if ed.page().whole {
+        let mut guide = ed.page().guide.unwrap_or_default();
+        ui.text(format!("构图引导 {:.2}", guide));
+        ui.slider(&mut guide, 0.0..=1.0).w_fill();
+        if guide != ed.page().guide.unwrap_or_default() {
+            ed.change(|p| p.guide = (guide > 0.).then_some(guide))
+        }
+    } else {
+        for group in (0..ed.page().panels.len()).collect::<Vec<_>>().chunks(6) {
+            ui.row().gap(4).items_center().children(|ui| {
+                ui.text("画格").muted();
+                for &k in group {
+                    let b = ui.button(k + 1).w(32).small();
+                    if (if ed.view.active == k { b.primary() } else { b }).clicked() {
+                        ed.view.active = k;
+                        tools.offset = 0;
+                        studio.role = 0;
+                    }
+                }
+            });
+        }
     }
+
     let model = ed
         .page()
         .artist
@@ -749,7 +760,10 @@ fn frames(
         .map_or(spec::MODELS[0].1, |a| a.model.as_str())
         .to_owned();
     let mut scene = ed.page().scene.clone();
-    ui.text("本页场景").font_semibold();
+    ui.row().items_center().w_fill().children(|ui| {
+        ui.text("本页场景").font_semibold().w_fill();
+        ui.copy_button(&scene);
+    });
     let focus_scene = ui
         .key((i, "scene", epoch), |ui| {
             ui.textarea(&mut scene).h(54).response()
@@ -763,7 +777,16 @@ fn frames(
     }
     let Some(f) = ed.panel().cloned() else { return };
     let mut text = f.prompt.clone();
-    ui.text("画面描述").font_semibold();
+    ui.row().items_center().w_fill().children(|ui| {
+        ui.text(if ed.page().whole {
+            "整页描述".to_string()
+        } else {
+            format!("第 {} 格 · 画面描述", ed.view.active + 1)
+        })
+        .font_semibold()
+        .w_fill();
+        ui.copy_button(&text);
+    });
     let focus_frame = ui
         .key((i, &f.id, "prompt", epoch), |ui| {
             ui.textarea(&mut text).h(86).response()
@@ -822,7 +845,13 @@ fn frames(
                     .bg(Color::hex(if k == 0 { 0x1468dc } else { 0xe2e6ec }))
                     .children(|ui| {
                         if let Some(img) = tools.thumbs.get(&key) {
-                            if ui.image(img).size(55, 72).response().clicked() && k > 0 {
+                            let response = ui.image(img).size(55, 72).response();
+                            #[cfg(test)]
+                            if k == 1 {
+                                let b = response.rect();
+                                tools.candidate_point = Some((b.x + b.w / 2., b.y + b.h / 2.));
+                            }
+                            if response.clicked() && k > 0 {
                                 ed.choose(k - 1)
                             }
                         } else if ui.button(k + 1).clicked() && k > 0 {
@@ -910,7 +939,18 @@ fn frames(
         && !panel.anchors.is_empty()
     {
         let j = ed.view.active;
-        ui.text("角色锚点").font_semibold();
+        ui.row().items_center().w_fill().children(|ui| {
+            ui.text("角色锚点").font_semibold().w_fill();
+            if ui
+                .button("角色库")
+                .ghost()
+                .small()
+                .icon(Icon::Plus)
+                .clicked()
+            {
+                studio.section = Section::Roles
+            }
+        });
         studio.role = studio.role.min(panel.anchors.len() - 1);
         for (row, group) in panel.anchors.chunks(3).enumerate() {
             ui.row().w_fill().gap(4).children(|ui| {
@@ -953,8 +993,13 @@ fn frames(
         }
     }
     if let Some(g) = &f.generation {
-        ui.text(format!("{} · Seed {} · {} 步", g.model, g.seed, g.steps))
-            .muted();
+        ui.text(format!(
+            "{} · Seed {} · {} 步",
+            library::model_name(&g.model),
+            g.seed,
+            g.steps
+        ))
+        .muted();
         if ui.button("恢复这张图的提示词").clicked() {
             ed.frame_edit(|t| {
                 t.prompt = g.local_prompt.clone();

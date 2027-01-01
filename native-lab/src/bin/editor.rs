@@ -101,14 +101,19 @@ impl Window {
                 }
             }
         }
-        self.studio.bar(ui);
+        self.studio.bar(
+            ui,
+            self.tools.mode == Mode::Frames
+                && !ed.view.overview
+                && self.studio.section == Section::Main,
+        );
         self.studio.decide(ed, ui);
         if self.studio.section != Section::Main {
             self.input = false;
 
             match self.studio.section {
                 Section::Fonts => self.fonts.ui(ed, ui, &mut self.input),
-                Section::Settings => self.studio.settings(ui, &mut self.input),
+                Section::Settings => {}
                 Section::Queue => self.studio.queue_view(ed, ui),
                 Section::Batch => self.studio.batch(ed, ui),
                 Section::Main => {}
@@ -413,6 +418,7 @@ impl App for Window {
         let dark = self.studio.prefs.dark;
         appearance::theme(ui, dark);
         self.ed.view.dark = dark;
+        let settings_open = ui.is_dialog_open("preferences");
         let side = self
             .studio
             .prefs
@@ -425,7 +431,8 @@ impl App for Window {
                 WIDTH
             })
             .clamp(304., (w - 620.).clamp(304., 520.));
-        if ui.input().secondary
+        if !settings_open
+            && ui.input().secondary
             && let Some((x, y)) = ui.pointer()
             && let Some(Action::Panel(i)) = self.ed.view.action_at(x, y)
         {
@@ -460,10 +467,11 @@ impl App for Window {
                 Err(e) => self.ed.error = e,
             }
         }
-        if let Some(path) = ui
-            .dropped_files()
-            .first()
-            .or_else(|| ui.file_dialog_result("replace").and_then(|v| v.first()))
+        if !settings_open
+            && let Some(path) = ui
+                .dropped_files()
+                .first()
+                .or_else(|| ui.file_dialog_result("replace").and_then(|v| v.first()))
         {
             self.tools.mode = Mode::Frames;
             self.ed.mask_mode = false;
@@ -476,7 +484,8 @@ impl App for Window {
                 self.ed.error = e
             }
         }
-        if ui.input().command
+        if !settings_open
+            && ui.input().command
             && ui.input().scroll != 0.
             && ui.pointer().is_some_and(|(x, _)| x < w - side)
         {
@@ -488,7 +497,7 @@ impl App for Window {
         }
 
         let save = ui.shortcut_pressed(Shortcut::command('s'));
-        if ui.key_pressed(Key::Escape) {
+        if !settings_open && ui.key_pressed(Key::Escape) {
             self.studio.section = Section::Main;
             self.ed.selected = None;
             self.input = false;
@@ -502,7 +511,8 @@ impl App for Window {
         if ui.shortcut_pressed(Shortcut::command(',')) {
             self.studio.section = Section::Settings
         }
-        if !self.input
+        if !settings_open
+            && !self.input
             && self.tools.mode == Mode::Mask
             && ui.input().command
             && ui.key_pressed(Key::Enter)
@@ -511,7 +521,7 @@ impl App for Window {
             ui.request_repaint()
         }
 
-        if !self.input {
+        if !settings_open && !self.input {
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
                 if let Some(name) = self.ed.panel().and_then(|f| f.image.as_ref())
                     && let Some(png) = atelier_native_lab::original_png(&self.ed.root, name)
@@ -713,11 +723,22 @@ impl App for Window {
                 let surface = ui.theme().surface;
                 ui.column().w(side).h_fill().gap(0).bg(bg).children(|ui| {
                     self.switcher(ui, side);
-                    ui.scroll()
-                        .fill()
-                        .p(14)
-                        .gap(10)
-                        .children(|ui| self.inspector(ui));
+                    let section = self.studio.section as usize;
+                    ui.key(
+                        (
+                            "properties",
+                            section,
+                            self.tools.mode,
+                            self.ed.view.overview,
+                        ),
+                        |ui| {
+                            ui.scroll()
+                                .fill()
+                                .p(14)
+                                .gap(8)
+                                .children(|ui| self.inspector(ui));
+                        },
+                    );
                     if self.tools.mode == Mode::Frames
                         && self.studio.section == Section::Main
                         && !self.ed.view.overview
@@ -732,6 +753,12 @@ impl App for Window {
                 });
             });
         });
+        if self.studio.section == Section::Settings {
+            self.studio.section = Section::Main;
+            self.studio.options = 0;
+            ui.open_dialog("preferences");
+        }
+        self.studio.preferences_dialog(ui, side);
         if save || self.ed.due() {
             self.ed.save();
             self.discard = false
@@ -923,7 +950,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 04")
+    let options = Options::new("Manga Atelier  /  CPUI · 05")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1290,6 +1317,69 @@ mod tests {
                 }
                 snap(&mut wide, name);
                 if !dark {
+                    let mut saved = app.ed.page().artist.clone().unwrap();
+                    for (title, file) in [
+                        ("雪国 · 朱红", "snow.png"),
+                        ("冬日车站", "station.png"),
+                        ("墨线分镜", "whole.png"),
+                    ] {
+                        use base64::Engine;
+                        saved.name = title.into();
+                        let pic = atelier_native_lab::media::cover(&dir.join("assets").join(file))
+                            .unwrap();
+                        app.studio.prefs.covers.insert(
+                            title.into(),
+                            base64::engine::general_purpose::STANDARD.encode(pic),
+                        );
+                        app.studio.prefs.artists.push(saved.clone());
+                    }
+                    app.studio.prefs.default_artist = Some("雪国 · 朱红".into());
+                    app.studio.section = Section::Styles;
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "artists.png");
+                    desk.input.pointer = Some((1210., 125.));
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    for _ in 0..7 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(26));
+                    }
+                    snap(&mut wide, "picker.png");
+                    desk.input.pointer = Some((1240., 315.));
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.page().artist.as_ref().unwrap().name, "冬日车站");
+                    app.ed.undo(false);
+                    desk = cpui::Context::new(appearance::palette(false));
+                    app.studio.preview_queue(&app.ed);
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "jobs.png");
+                    app.studio.clear_preview();
+                    app.studio.section = Section::Settings;
+                    for _ in 0..8 {
+                        desk.frame(&mut wide, &mut app);
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    snap(&mut wide, "settings.png");
+                    let original = app.ed.page().panels.len();
+                    desk.input.push_shortcut(Shortcut::command('d'));
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(original, app.ed.page().panels.len());
+                    desk = cpui::Context::new(appearance::palette(false));
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
                     let mut compact = cpui::Offscreen::new(1020., 670., 1.).unwrap();
                     let mut small = cpui::Context::new(appearance::palette(false));
                     for _ in 0..3 {
@@ -1331,7 +1421,7 @@ mod tests {
                 .unwrap();
         }
         let num = app.ed.generation;
-        ctx.input.pointer = Some((950., 470.));
+        ctx.input.pointer = app.tools.candidate_point;
         ctx.input.down = true;
         ctx.input.pressed = true;
         ctx.frame(&mut screen, &mut app);

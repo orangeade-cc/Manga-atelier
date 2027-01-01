@@ -1,0 +1,297 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use studio::Preferences;
+
+#[derive(Default)]
+pub struct Covers(std::collections::HashMap<String, cpui::Bitmap>);
+
+pub fn model_name(model: &str) -> &str {
+    spec::MODELS
+        .iter()
+        .find(|(_, id)| *id == model)
+        .map_or(model, |(name, _)| *name)
+}
+impl Covers {
+    pub fn tile(&mut self, ui: &mut Ui<'_>, prefs: &Preferences, name: &str, size: i32) -> bool {
+        if !self.0.contains_key(name)
+            && let Some(raw) = prefs.covers.get(name).and_then(|v| STANDARD.decode(v).ok())
+            && let Some(img) = atelier_native_lab::Preview::decode_png(&raw)
+                .ok()
+                .filter(|v| v.width() <= 160 && v.height() <= 160)
+            && let Some(bitmap) = cpui::Bitmap::from_rgba(img.width(), img.height(), img.take())
+        {
+            self.0.insert(name.into(), bitmap);
+        }
+        if let Some(img) = self.0.get(name) {
+            ui.image(img).size(size, size).response().clicked()
+        } else {
+            ui.button("封面")
+                .icon(Icon::Palette)
+                .icon_only()
+                .large()
+                .w(size)
+                .clicked()
+        }
+    }
+}
+
+impl Studio {
+    pub(super) fn styles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
+        let mut r = ed.page().artist.clone().unwrap_or_else(spec::recipe);
+        let old = r.clone();
+        let mut selected = None;
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            if self.cover_cache.tile(ui, &self.prefs, &r.name, 46) {
+                ui.show_file_dialog(
+                    "cover",
+                    cpui::FileDialog::open_file()
+                        .filter("画风封面", &["png", "jpeg", "jpg", "webp"]),
+                );
+            }
+            let trigger = ui
+                .button(&r.name)
+                .large()
+                .outline()
+                .icon(Icon::ChevronDown)
+                .w_fill()
+                .response();
+            ui.popover(&trigger).children(|ui| {
+                ui.column().w(338).gap(8).children(|ui| {
+                    *input |= ui
+                        .text_input(&mut self.artist_query)
+                        .placeholder("搜索画师串")
+                        .w_fill()
+                        .response()
+                        .focused();
+                    let q = self.artist_query.to_lowercase();
+                    let mut remove = None;
+                    let mut default = None;
+                    ui.scroll().w_fill().h(302).gap(4).children(|ui| {
+                        let mut n = 0;
+                        for a in &self.prefs.artists {
+                            if !a.name.to_lowercase().contains(&q)
+                                && !a.prompt.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            n += 1;
+                            let bg = if a.name == r.name {
+                                ui.theme().muted
+                            } else {
+                                ui.theme().surface
+                            };
+                            ui.row()
+                                .w_fill()
+                                .p(6)
+                                .gap(6)
+                                .rounded_md()
+                                .bg(bg)
+                                .items_center()
+                                .children(|ui| {
+                                    let thumb = self.cover_cache.tile(ui, &self.prefs, &a.name, 54);
+                                    if ui.button(&a.name).ghost().w_fill().clicked() || thumb {
+                                        selected = Some(a.clone());
+                                        ui.close_popover()
+                                    }
+                                    let favorite =
+                                        self.prefs.default_artist.as_ref() == Some(&a.name);
+                                    if ui
+                                        .button(if favorite { "★" } else { "☆" })
+                                        .small()
+                                        .ghost()
+                                        .clicked()
+                                    {
+                                        default = Some(a.name.clone());
+                                    }
+                                    if mini(ui, "移除收藏", Icon::Trash, false) {
+                                        remove = Some(a.name.clone());
+                                    }
+                                });
+                        }
+                        if n == 0 {
+                            ui.text(if q.is_empty() {
+                                "暂无收藏"
+                            } else {
+                                "没有匹配的画师串"
+                            })
+                            .muted();
+                        }
+                    });
+                    if let Some(name) = remove {
+                        self.prefs.artists.retain(|v| v.name != name);
+                        self.prefs.covers.remove(&name);
+                        self.cover_cache.0.remove(&name);
+                        if self.prefs.default_artist.as_ref() == Some(&name) {
+                            self.prefs.default_artist = None
+                        }
+                        self.save_settings()
+                    }
+                    if let Some(name) = default {
+                        self.prefs.default_artist = Some(name);
+                        self.save_settings()
+                    }
+                });
+            });
+            if mini(ui, "新建画师串", Icon::Plus, false) {
+                selected = Some(spec::recipe());
+            }
+        });
+        if let Some(v) = selected {
+            r = v;
+            self.artist_query.clear();
+        }
+        if let Some(path) = ui.file_dialog_result("cover").and_then(|v| v.first()) {
+            if let Some(bytes) = atelier_native_lab::media::cover(path) {
+                self.prefs
+                    .covers
+                    .insert(r.name.clone(), STANDARD.encode(bytes));
+                self.cover_cache.0.remove(&r.name);
+                store(&mut self.prefs.artists, r.clone());
+                self.save_settings()
+            } else {
+                self.message = "无法读取封面".into()
+            }
+        }
+        let mut a = r.params.clone().unwrap_or_else(spec::defaults);
+        let prev = a.clone();
+        ui.key((&ed.page().id, "artist"), |ui| {
+            *input |= ui
+                .text_input(&mut r.name)
+                .placeholder("画师串名称")
+                .w_fill()
+                .response()
+                .focused();
+            field(ui, &mut r.prompt, "画师串正词", input, 112);
+            if r.params
+                .as_ref()
+                .is_some_and(|params| params.model == spec::MODELS[1].1)
+            {
+                ui.text("负词 · V5 Medium 固定预设").muted();
+            } else {
+                field(ui, &mut r.negative, "画师串负词", input, 68);
+            }
+        });
+        let surface = ui.theme().surface;
+        ui.column()
+            .w_fill()
+            .p(12)
+            .rounded_lg()
+            .bg(surface)
+            .gap(10)
+            .children(|ui| {
+                let models = spec::MODELS.map(|(name, id)| (id.to_owned(), name));
+                ui.row().items_center().gap(10).w_fill().children(|ui| {
+                    ui.text("生成模型").font_semibold();
+                    ui.select(&mut a.model, &models).w_fill();
+                });
+                let medium = a.model == spec::MODELS[1].1;
+                if medium {
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.text("Euler a   ·   14 步   ·   CFG Rescale 0").muted();
+                    });
+                } else {
+                    let samplers = [
+                        ("k_euler_ancestral", "Euler a"),
+                        ("k_euler", "Euler"),
+                        ("k_dpmpp_2m", "DPM++ 2M"),
+                        ("k_dpmpp_2s_ancestral", "DPM++ 2S a"),
+                    ]
+                    .map(|(id, name)| (id.to_owned(), name));
+                    ui.row().items_center().gap(10).w_fill().children(|ui| {
+                        ui.text("采样方式").font_semibold();
+                        ui.select(&mut a.sampler, &samplers).w_fill();
+                    });
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text("步数").w(46);
+                        ui.slider(&mut a.steps, 1..=50).w_fill();
+                        ui.text(a.steps).w(32);
+                    });
+                }
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("CFG").w(46);
+                    if ui.slider(&mut a.scale, 1.0..=10.0).w_fill().changed() {
+                        a.scale = (a.scale * 10.).round() / 10.;
+                    }
+                    ui.text(format!("{:.1}", a.scale)).w(32);
+                });
+                if ui
+                    .button("高级参数")
+                    .ghost()
+                    .small()
+                    .icon(if self.artist_more {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    })
+                    .clicked()
+                {
+                    self.artist_more = !self.artist_more
+                }
+                if self.artist_more {
+                    for (v, label) in [(&mut a.quality, "质量词"), (&mut a.variety, "多样性")]
+                    {
+                        let mut on = v.unwrap_or_default();
+                        if ui.switch(&mut on, label).label_left().w_fill().changed() {
+                            *v = Some(on)
+                        }
+                    }
+                    if medium {
+                        return;
+                    }
+                    let mut rescale = a.cfg_rescale.unwrap_or_default();
+                    ui.text(format!("CFG Rescale   {rescale:.2}"));
+                    if ui.slider(&mut rescale, 0.0..=1.0).w_fill().changed() {
+                        a.cfg_rescale = Some((rescale * 100.).round() / 100.)
+                    }
+                }
+            });
+        if a != prev || old != r {
+            r.params = Some(a.clone());
+            ed.change(|p| p.artist = Some(r.clone()));
+            self.changed(ed, true)
+        }
+        ui.row().gap(6).w_fill().children(|ui| {
+            let saved = self.prefs.artists.iter().any(|v| v.name == r.name);
+            let update = ui
+                .button(if saved {
+                    "更新收藏"
+                } else {
+                    "收藏画风"
+                })
+                .icon(Icon::Save)
+                .w_fill()
+                .disabled(r.name.trim().is_empty())
+                .clicked();
+            let default = ui
+                .button(if self.prefs.default_artist.as_ref() == Some(&r.name) {
+                    "★ 默认画风"
+                } else {
+                    "设为默认"
+                })
+                .w_fill()
+                .disabled(r.name.trim().is_empty())
+                .clicked();
+            if default || update {
+                if default {
+                    self.prefs.default_artist = Some(r.name.clone())
+                }
+                r.params = Some(a);
+                store(&mut self.prefs.artists, r.clone());
+                self.save_settings()
+            }
+        });
+        if ui
+            .button(format!(
+                "同步画风到整话   ·   {} 页",
+                ed.source.book.pages.len()
+            ))
+            .icon(Icon::Layers)
+            .primary()
+            .w_fill()
+            .disabled(self.busy())
+            .clicked()
+        {
+            ed.sync_artist(r)
+        }
+    }
+}

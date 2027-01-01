@@ -12,6 +12,7 @@ pub struct Preferences {
     pub gateways: Vec<String>,
     pub route: Option<String>,
     pub artists: Vec<Recipe>,
+    pub covers: std::collections::BTreeMap<String, String>,
     pub roles: Vec<Recipe>,
     pub recent: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
@@ -116,10 +117,20 @@ pub enum Section {
     Roles,
 }
 struct Reply {
+    thumb: Option<atelier_native_lab::RgbaImage>,
     quota: Value,
     result: Result<Option<String>, String>,
 }
+#[path = "preferences_ui.rs"]
+mod preferences_ui;
+#[path = "queue_ui.rs"]
+mod queue_ui;
 pub struct Studio {
+    pub options: usize,
+    new_gateway: bool,
+    pub cover_cache: library::Covers,
+    pub artist_query: String,
+    pub artist_more: bool,
     pub prefs: Preferences,
     pub section: Section,
     pub message: String,
@@ -130,7 +141,8 @@ pub struct Studio {
     queue: VecDeque<Job>,
     running: Option<Job>,
     rx: Option<Receiver<Reply>>,
-    log: VecDeque<(String, bool)>,
+    log: VecDeque<queue_ui::ResultRow>,
+    queue_filter: usize,
     confirm: Vec<Job>,
     chosen: HashSet<(String, String)>,
     started: Instant,
@@ -150,6 +162,11 @@ impl Default for Studio {
     fn default() -> Self {
         let prefs = Preferences::read();
         Self {
+            options: 0,
+            new_gateway: false,
+            cover_cache: Default::default(),
+            artist_query: String::new(),
+            artist_more: false,
             url: prefs.route.clone().unwrap_or_default(),
             prefs,
             section: Section::Main,
@@ -161,6 +178,7 @@ impl Default for Studio {
             running: None,
             rx: None,
             log: VecDeque::new(),
+            queue_filter: 0,
             confirm: vec![],
             chosen: HashSet::new(),
             started: Instant::now(),
@@ -241,13 +259,19 @@ impl Studio {
                     Ok(Some(file))
                 })
             });
-            let _ = tx.send(Reply { quota, result });
+            let thumb = result
+                .as_ref()
+                .ok()
+                .and_then(|v| v.as_ref())
+                .and_then(|name| {
+                    atelier_native_lab::media::queue_thumb(&dir.join("assets").join(name))
+                });
+            let _ = tx.send(Reply {
+                quota,
+                result,
+                thumb,
+            });
         });
-    }
-    fn log(&mut self, label: String, ok: bool) {
-        self.message = label.clone();
-        self.log.push_front((label, ok));
-        self.log.truncate(80);
     }
     fn queue_jobs(&mut self, ed: &Editor, paid: bool) {
         let mut held = vec![];
@@ -369,6 +393,7 @@ impl Studio {
                 Ok(r) => Some(r),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(_) => Some(Reply {
+                    thumb: None,
                     quota: Value::Null,
                     result: Err("工作线程已结束".into()),
                 }),
@@ -393,9 +418,9 @@ impl Studio {
                         ) {
                             Ok(i) => {
                                 cache.invalidate_page(i);
-                                self.log(format!("{label} · 已完成"), true)
+                                self.record(j, Ok(image), reply.thumb)
                             }
-                            Err(e) => self.log(format!("{label} · {e} · {image}"), false),
+                            Err(e) => self.record(j, Err(format!("{e} · {image}")), None),
                         }
                     }
                     Ok(None) => {
@@ -406,7 +431,13 @@ impl Studio {
                             self.section = Section::Queue
                         }
                     }
-                    Err(e) => self.log(format!("{label} · {e}"), false),
+                    Err(e) => {
+                        if let Some(j) = job.as_ref() {
+                            self.record(j, Err(e), None)
+                        } else {
+                            self.message = format!("{label} · {e}")
+                        }
+                    }
                 }
                 ui.request_repaint()
             }
@@ -501,7 +532,10 @@ impl Studio {
         });
     }
     pub fn waiting(&self) -> usize {
-        self.queue.len() + usize::from(self.running.is_some()) + self.requests.len()
+        self.queue.len()
+            + usize::from(self.running.is_some())
+            + self.requests.len()
+            + self.confirm.iter().filter(|j| j.ticket.is_none()).count()
     }
     pub fn allowance(&self) -> Option<(f64, f64)> {
         Some((
@@ -509,8 +543,14 @@ impl Studio {
             self.quota["capacity"].as_f64()?,
         ))
     }
-    pub fn bar(&mut self, ui: &mut Ui<'_>) {
+    pub fn bar(&mut self, ui: &mut Ui<'_>, footer: bool) {
+        if self.section == Section::Queue {
+            return;
+        }
         if let Some(job) = &self.running {
+            if footer {
+                return;
+            }
             ui.text(format!(
                 "{} · 生成中 {}s",
                 job.label,
@@ -522,8 +562,24 @@ impl Studio {
         }
     }
     pub fn actions(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+        if let Some(j) = &self.running {
+            ui.row().items_center().gap(8).w_fill().children(|ui| {
+                ui.text(&j.label).font_semibold();
+                ui.progress(None).w_fill();
+                ui.text(format!("{:.1} s", self.started.elapsed().as_secs_f32()))
+                    .muted();
+            });
+        }
         ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text("生成数量").muted();
+            let current = ed
+                .page()
+                .artist
+                .as_ref()
+                .and_then(|a| a.params.as_ref())
+                .map_or("V5 High", |a| library::model_name(&a.model));
+            if ui.button(current).small().ghost().clicked() {
+                self.section = Section::Styles
+            }
             ui.text("").w_fill();
             ui.segmented(&mut self.count).small().children(|g| {
                 for i in 1..=4 {
@@ -531,13 +587,31 @@ impl Studio {
                 }
             });
         });
+        let mut label = if ed.page().whole {
+            "生成整页".to_owned()
+        } else {
+            "生成本格".to_owned()
+        };
+        if !self.quota.is_null()
+            && let Some(f) = ed.panel()
+            && let Ok(spec) = spec::preview(ed.page(), f)
+        {
+            if spec::free(
+                &spec,
+                &self.quota,
+                ed.page().whole && ed.page().guide.unwrap_or_default() > 0.,
+            ) {
+                label.push_str(" · 免费");
+            } else if !ed.page().whole || ed.page().guide.unwrap_or_default() == 0. {
+                label += &format!(
+                    " · 约 {} 点",
+                    spec::estimate(&spec, &self.quota) as usize * self.count
+                );
+            }
+        }
         ui.row().w_fill().gap(6).children(|ui| {
             if ui
-                .button(if ed.page().whole {
-                    "生成整页"
-                } else {
-                    "生成本格"
-                })
+                .button(label)
                 .icon(Icon::Play)
                 .primary()
                 .w_fill()
@@ -582,20 +656,7 @@ impl Studio {
             }
         });
     }
-    pub fn settings(&mut self, ui: &mut Ui<'_>, input: &mut bool) {
-        ui.heading("工作台设置");
-        if ui
-            .button(if self.prefs.dark {
-                "浅色外观"
-            } else {
-                "深色外观"
-            })
-            .w_fill()
-            .clicked()
-        {
-            self.prefs.dark = !self.prefs.dark;
-            self.save_settings()
-        }
+    fn preference_files(&mut self, ui: &mut Ui<'_>) {
         ui.row().gap(4).children(|ui| {
             if ui.button("导出偏好…").small().clicked() {
                 ui.show_file_dialog(
@@ -613,6 +674,8 @@ impl Studio {
         if let Some(path) = ui.file_dialog_result("prefs-out").and_then(|v| v.first()) {
             let pref = Preferences {
                 artists: self.prefs.artists.clone(),
+                covers: self.prefs.covers.clone(),
+                layouts: self.prefs.layouts.clone(),
                 roles: self.prefs.roles.clone(),
                 default_artist: self.prefs.default_artist.clone(),
                 default_style: self.prefs.default_style.clone(),
@@ -631,6 +694,9 @@ impl Studio {
                 .and_then(|b| serde_json::from_slice::<Preferences>(&b).ok())
             {
                 self.prefs.artists = v.artists;
+                self.prefs.covers = v.covers;
+                self.cover_cache = Default::default();
+                self.prefs.layouts = v.layouts;
                 self.prefs.roles = v.roles;
                 self.prefs.default_artist = v.default_artist;
                 self.prefs.default_style = v.default_style;
@@ -641,95 +707,26 @@ impl Studio {
                 self.message = "偏好文件格式错误".into()
             }
         }
-        let mut width = self.prefs.sidebar.unwrap_or(WIDTH);
-        ui.text(format!("侧栏宽度 · {:.0}", width));
-        ui.slider(&mut width, 304.0..=520.0).w_fill();
-        if width != self.prefs.sidebar.unwrap_or(WIDTH) {
-            self.prefs.sidebar = Some(width);
-            self.save_settings()
-        }
-        if ui
-            .button(if self.prefs.translate {
-                "✓ Google 在线补译"
-            } else {
-                "启用 Google 在线补译"
-            })
-            .clicked()
-        {
-            self.prefs.translate = !self.prefs.translate;
-            self.save_settings()
-        }
-        if ui
-            .button(if self.prefs.online_tags {
-                "✓ NovelAI 词条联想"
-            } else {
-                "启用 NovelAI 词条联想"
-            })
-            .clicked()
-        {
-            self.prefs.online_tags = !self.prefs.online_tags;
-            self.save_settings()
-        }
-        ui.heading("生成渠道");
-        if ui
-            .button("NovelAI 官方")
-            .disabled(self.busy())
-            .w_fill()
-            .clicked()
-        {
-            self.secret.clear();
-            self.connect(None)
-        }
-        for address in self.prefs.gateways.clone() {
-            if ui.button(&address).disabled(self.busy()).w_fill().clicked() {
-                self.secret.clear();
-                self.connect(Some(address))
-            }
-        }
-        *input |= ui
-            .text_input(&mut self.url)
-            .placeholder("HTTPS 网关 · 留空为官方")
-            .w_fill()
-            .response()
-            .focused();
-        *input |= ui
-            .text_input(&mut self.secret)
-            .password()
-            .placeholder("Key · 留空沿用已存凭据")
-            .w_fill()
-            .response()
-            .focused();
-        if ui
-            .button("连接并查询额度")
-            .primary()
-            .disabled(self.busy())
-            .w_fill()
-            .clicked()
-        {
-            self.connect((!self.url.trim().is_empty()).then(|| self.url.trim().to_owned()))
-        }
-        if self.prefs.reconnect && ui.button("关闭自动连接").small().clicked() {
-            self.prefs.reconnect = false;
-            self.save_settings()
-        }
-        if !self.quota.is_null() {
-            ui.text(format!("余额 {} Anlas", self.quota["balance"]));
-            ui.text(format!(
-                "Opus   {} / {}",
-                self.quota["remaining"], self.quota["capacity"]
-            ));
-        }
-        if ui
-            .button(if self.prefs.auto_agent {
-                "✓ Agent 自动跑免费任务"
-            } else {
-                "Agent 自动跑免费任务"
-            })
-            .clicked()
-        {
-            self.prefs.auto_agent = !self.prefs.auto_agent;
-            self.save_settings()
-        }
+    }
+    #[cfg(test)]
+    pub fn preview_queue(&mut self, ed: &Editor) {
+        let j = Job::new(ed.view.index, ed.page(), ed.panel().unwrap(), true).unwrap();
+        self.started = Instant::now() - Duration::from_secs(7);
+        self.record(
+            &j,
+            Ok("station.png".into()),
+            atelier_native_lab::media::queue_thumb(&ed.root.join("assets/station.png")),
+        );
+        self.record(&j, Err("请求超时，扣点状态未知".into()), None);
+        self.confirm = vec![j];
+        self.section = Section::Queue;
+    }
+    #[cfg(test)]
+    pub fn clear_preview(&mut self) {
+        self.log.clear();
+        self.message.clear();
+        self.confirm.clear();
+        self.section = Section::Main;
     }
     #[cfg(test)]
     pub fn mock(&mut self, ed: &Editor) {
@@ -787,68 +784,107 @@ impl Studio {
             .recv_timeout(Duration::from_secs(15))
             .unwrap();
         assert!(reply.result.unwrap().is_some());
+        assert!(reply.thumb.is_some());
         handle.join().unwrap();
         self.running = None;
         self.prefs.route = None;
     }
-    pub fn queue_view(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
+    fn approvals(&mut self, ed: &Editor, ui: &mut Ui<'_>) {
         if !self.confirm.is_empty() {
             let free = self.confirm.iter().filter(|j| j.free(&self.quota)).count();
-            ui.text(format!("待确认 {} 张  ·  免费 {free}", self.confirm.len()));
+            let total = self.confirm.len();
+            let unquoted = self.quota.is_null();
+            let guide = self.confirm.iter().any(|j| j.guide.is_some());
             let cost: u32 = self
                 .confirm
                 .iter()
                 .map(|j| spec::estimate(&j.spec, &self.quota))
                 .sum();
-            let unquoted = self.quota.is_null();
-            let guide = self.confirm.iter().any(|j| j.guide.is_some());
-            if ui
-                .button(format!("只跑免费 {free} 张"))
-                .disabled(free == 0)
-                .clicked()
-            {
-                self.queue_jobs(ed, false)
-            }
-            if ui
-                .button(if unquoted {
-                    "费用待核对".into()
-                } else if guide {
-                    "确认含引导图的未知费用并生成".into()
-                } else {
-                    format!("全部生成 · 预计 {cost} Anlas")
-                })
-                .disabled(unquoted)
-                .clicked()
-            {
-                self.queue_jobs(ed, true)
-            }
-            if ui.button("放弃待确认任务").clicked() {
-                self.confirm.clear()
-            }
-            for j in &self.confirm {
-                ui.text(format!(
-                    "{}  ·  {} × {}  ·  {} Anlas",
-                    j.label,
-                    j.spec.width,
-                    j.spec.height,
-                    spec::estimate(&j.spec, &self.quota)
-                ))
-                .muted();
-            }
+            let surface = ui.theme().surface;
+            ui.column()
+                .p(12)
+                .w_fill()
+                .gap(8)
+                .bg(surface)
+                .rounded_lg()
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.text(format!("待确认   {total} 张"))
+                            .font_semibold()
+                            .w_fill();
+                        if ui.button("放弃").small().ghost().clicked() {
+                            self.confirm.clear()
+                        }
+                    });
+                    ui.scroll()
+                        .w_fill()
+                        .h((total.min(4) * 28) as f32)
+                        .gap(4)
+                        .children(|ui| {
+                            for j in &self.confirm {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .h(24)
+                                    .gap(4)
+                                    .children(|ui| {
+                                        ui.text(&j.label).w_fill();
+                                        ui.text(format!("{} × {}", j.spec.width, j.spec.height))
+                                            .muted()
+                                            .text_size(12);
+                                        let price = if unquoted || j.guide.is_some() {
+                                            "待核对".to_string()
+                                        } else if j.free(&self.quota) {
+                                            "免费".to_string()
+                                        } else {
+                                            format!("{} 点", spec::estimate(&j.spec, &self.quota))
+                                        };
+                                        ui.text(price).text_size(12);
+                                    });
+                            }
+                        });
+                    if unquoted {
+                        if ui
+                            .button("连接渠道并查询额度")
+                            .icon(Icon::Link)
+                            .primary()
+                            .w_fill()
+                            .clicked()
+                        {
+                            self.options = 0;
+                            ui.open_dialog("preferences")
+                        }
+                    } else {
+                        if guide {
+                            ui.text("引导图费用未知").muted();
+                        }
+                        if ui
+                            .button(if guide {
+                                "含未知费用，确认全部生成".to_string()
+                            } else {
+                                format!("全部生成 · 预计 {cost} Anlas")
+                            })
+                            .primary()
+                            .w_fill()
+                            .clicked()
+                        {
+                            self.queue_jobs(ed, true)
+                        }
+                        if free > 0
+                            && free < total
+                            && ui
+                                .button(format!("只跑免费部分 · {free} 张"))
+                                .outline()
+                                .w_fill()
+                                .clicked()
+                        {
+                            self.queue_jobs(ed, false)
+                        }
+                    }
+                });
         }
         if !self.requests.is_empty() && ui.button("读取 Agent 任务").clicked() {
             self.submit(ed, "agent")
-        }
-        if !self.queue.is_empty() && ui.button("停止后续任务").clicked() {
-            self.paused.clear();
-            self.queue.clear()
-        }
-        for j in &self.queue {
-            ui.text(format!("{}  ·  等待", j.label));
-        }
-        for (text, success) in &self.log {
-            ui.text(text)
-                .text_color(Color::hex(if *success { 0x19754c } else { 0xc74332 }));
         }
     }
     pub fn batch(&mut self, ed: &Editor, ui: &mut Ui<'_>) {

@@ -1,4 +1,7 @@
 use super::*;
+#[path = "artist_ui.rs"]
+mod artist_ui;
+pub use artist_ui::{Covers, model_name};
 use manga_core::{Anchor, Page, Recipe};
 pub type Template = (String, atelier_native_lab::media::Geometry);
 fn capture(page: &Page, name: String) -> Template {
@@ -329,127 +332,6 @@ impl Studio {
                 }
             }
             _ => {}
-        }
-    }
-    fn styles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
-        ui.heading("画师串");
-        *input |= ui
-            .text_input(&mut self.search)
-            .placeholder("搜索收藏")
-            .w_fill()
-            .response()
-            .focused();
-        let saved = self.prefs.default_artist.clone();
-        let before = self.prefs.artists.len();
-        for artist in self
-            .prefs
-            .artists
-            .clone()
-            .into_iter()
-            .filter(|v| v.name.contains(&self.search) || v.prompt.contains(&self.search))
-        {
-            ui.row().gap(4).w_fill().children(|ui| {
-                if ui.button(&artist.name).w_fill().clicked() {
-                    ed.change(|p| p.artist = Some(artist.clone()))
-                }
-                if ui
-                    .button(
-                        if self.prefs.default_artist.as_ref() == Some(&artist.name) {
-                            "★"
-                        } else {
-                            "☆"
-                        },
-                    )
-                    .clicked()
-                {
-                    self.prefs.default_artist = Some(artist.name.clone());
-                }
-                if ui.button("移除").small().clicked() {
-                    self.prefs.artists.retain(|v| v.name != artist.name)
-                }
-            });
-        }
-        if saved != self.prefs.default_artist || before != self.prefs.artists.len() {
-            self.save_settings()
-        }
-        let mut r = ed.page().artist.clone().unwrap_or_else(spec::recipe);
-        let old = r.clone();
-        field(ui, &mut r.name, "名称", input, 0);
-        field(ui, &mut r.prompt, "画师串正词", input, 80);
-        field(ui, &mut r.negative, "画师串负词", input, 58);
-        let mut a = r.params.clone().unwrap_or_else(spec::defaults);
-        let prev = a.clone();
-        for group in spec::MODELS.chunks(3) {
-            ui.row().w_fill().gap(3).children(|ui| {
-                for (name, id) in group {
-                    let b = ui.button(*name).small().w_fill();
-                    if (if a.model == *id { b.primary() } else { b }).clicked() {
-                        a.model = id.to_string()
-                    }
-                }
-            });
-        }
-        for pair in [
-            "k_euler_ancestral",
-            "k_euler",
-            "k_dpmpp_2m",
-            "k_dpmpp_2s_ancestral",
-        ]
-        .chunks(2)
-        {
-            ui.row().w_fill().gap(3).children(|ui| {
-                for id in pair {
-                    let b = ui.button(*id).small().w_fill();
-                    if (if a.sampler == *id { b.primary() } else { b }).clicked() {
-                        a.sampler = id.to_string()
-                    }
-                }
-            });
-        }
-        ui.text(format!("步数   {}     CFG   {:.1}", a.steps, a.scale));
-        ui.slider(&mut a.steps, 1..=50).w_fill();
-        ui.slider(&mut a.scale, 1.0..=10.0).w_fill();
-        a.scale = (a.scale * 10.).round() / 10.;
-        ui.row().gap(4).children(|ui| {
-            if ui
-                .button(if a.quality == Some(true) {
-                    "✓ 质量词"
-                } else {
-                    "质量词"
-                })
-                .small()
-                .clicked()
-            {
-                a.quality = Some(!a.quality.unwrap_or(false))
-            }
-            if ui
-                .button(if a.variety == Some(true) {
-                    "✓ 多样性"
-                } else {
-                    "多样性"
-                })
-                .small()
-                .clicked()
-            {
-                a.variety = Some(!a.variety.unwrap_or(false))
-            }
-        });
-        if a != prev || old != r {
-            r.params = Some(a.clone());
-            ed.change(|p| p.artist = Some(r.clone()))
-        }
-        if ui.button("更新收藏").w_fill().clicked() {
-            r.params = Some(a);
-            store(&mut self.prefs.artists, r.clone());
-            self.save_settings()
-        }
-        if ui
-            .button("同步画师串与参数到整话")
-            .w_fill()
-            .disabled(self.busy())
-            .clicked()
-        {
-            ed.sync_artist(r)
         }
     }
     fn roles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {

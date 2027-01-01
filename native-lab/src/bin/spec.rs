@@ -53,6 +53,18 @@ fn join(parts: &[&str]) -> String {
         .join(", ")
 }
 pub fn build(p: &Page, f: &Panel) -> Result<Generation, String> {
+    let mut g = preview(p, f)?;
+    if p.artist
+        .as_ref()
+        .and_then(|v| v.params.as_ref())
+        .and_then(|v| v.seed)
+        .is_none()
+    {
+        g.seed = getrandom::u32().map_err(|_| "随机源不可用")?;
+    }
+    Ok(g)
+}
+pub fn preview(p: &Page, f: &Panel) -> Result<Generation, String> {
     let artist = p.artist.clone().unwrap_or_else(recipe);
     let a = artist.params.unwrap_or_else(defaults);
     let medium = a.model == MODELS[1].1;
@@ -155,10 +167,7 @@ pub fn build(p: &Page, f: &Panel) -> Result<Generation, String> {
             a.sampler
         },
         scale: a.scale,
-        seed: match a.seed {
-            Some(s) => s,
-            None => getrandom::u32().map_err(|_| "随机源不可用")?,
-        },
+        seed: a.seed.unwrap_or_default(),
         cfg_rescale: if medium { Some(0.) } else { a.cfg_rescale },
         quality: a.quality,
         variety: a.variety,

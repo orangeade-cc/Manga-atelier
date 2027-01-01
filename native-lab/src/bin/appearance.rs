@@ -108,7 +108,8 @@ impl Window {
                         .unwrap_or_else(|| "生图渠道".into()),
                 );
                 if q.clicked() {
-                    self.studio.section = Section::Settings
+                    self.studio.options = 0;
+                    ui.open_dialog("preferences")
                 }
                 if ui.button("书架").small().ghost().disabled(busy).clicked() {
                     self.bookcase = true
@@ -154,7 +155,8 @@ impl Window {
                     ui.request_repaint()
                 }
                 if mini(ui, "工作台设置", Icon::Gear, false) {
-                    self.studio.section = Section::Settings
+                    self.studio.options = 1;
+                    ui.open_dialog("preferences")
                 }
                 let dirty = self.ed.dirty();
                 if ui

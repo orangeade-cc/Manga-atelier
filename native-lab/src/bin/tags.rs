@@ -12,6 +12,8 @@ struct Matches {
 #[derive(Default)]
 pub struct Hints {
     text: String,
+    focused: bool,
+    online: (bool, bool),
     at: Option<Instant>,
     pending: Option<Receiver<Matches>>,
     result: Matches,
@@ -26,11 +28,18 @@ impl Hints {
         focused: bool,
     ) {
         let online = prefs.translate;
-        if self.text != *text {
+        let settings = (online, prefs.online_tags);
+        if focused && !self.focused {
+            self.at = Some(Instant::now());
+        }
+        if self.text != *text || self.online != settings {
+            self.online = settings;
             self.at = Some(Instant::now());
             self.text = text.clone();
             self.result = Matches::default();
         }
+        let show_suggestions = focused || self.focused;
+        self.focused = focused;
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
@@ -48,11 +57,8 @@ impl Hints {
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(320))
             && self.pending.is_none()
         {
-            let terms: Vec<String> = text
-                .split([',', '，', '\n'])
-                .map(|t| t.trim().to_lowercase())
-                .filter(|t| !t.is_empty())
-                .take(48)
+            let terms: Vec<_> = groups(text)
+                .map(|(_, t)| weight(t).0.to_lowercase())
                 .collect();
             let query = text
                 .rsplit([',', '，', '\n'])
@@ -68,7 +74,7 @@ impl Hints {
             self.pending = Some(rx);
             std::thread::spawn(move || {
                 let mut glosses = tags::lookup(terms.clone());
-                let mut suggestions: Vec<String> = if query.chars().count() >= 2 {
+                let mut suggestions: Vec<String> = if focused && query.chars().count() >= 2 {
                     tags::suggest(query.clone(), None)
                         .into_iter()
                         .take(4)
@@ -109,7 +115,7 @@ impl Hints {
                         }
                     }
                 }
-                glosses.retain(|s| !s.is_empty());
+
                 let _ = tx.send(Matches {
                     glosses,
                     suggestions,
@@ -119,8 +125,62 @@ impl Hints {
         if self.pending.is_some() || self.at.is_some() {
             ui.request_repaint_after(Duration::from_millis(120))
         }
-        if !self.result.glosses.is_empty() {
-            ui.text(self.result.glosses.join(" · ")).muted();
+        let mut update = None;
+        if !text.trim().is_empty() {
+            let height = if groups(text).take(3).count() <= 2 {
+                32
+            } else {
+                66
+            };
+            ui.scroll().w_fill().h(height).children(|ui| {
+                ui.flow().w_fill().gap(4).children(|ui| {
+                    for (index, (range, raw)) in groups(text).enumerate() {
+                        let gloss = self.result.glosses.get(index).filter(|v| !v.is_empty());
+                        let short = if raw.chars().count() > 24 {
+                            format!("{}…", raw.chars().take(23).collect::<String>())
+                        } else {
+                            raw.to_owned()
+                        };
+                        let caption = match gloss {
+                            Some(g) => {
+                                format!("{short}  ·  {}", g.chars().take(9).collect::<String>())
+                            }
+                            None => short,
+                        };
+                        let response = ui.button(caption).small().response();
+                        ui.popover(&response).children(|ui| {
+                            ui.column().w(240).gap(8).children(|ui| {
+                                ui.text(raw).font_semibold();
+                                ui.text(gloss.map_or("未收录", String::as_str)).muted();
+                                for (name, kind) in [("括号权重", false), ("数值权重", true)]
+                                {
+                                    ui.row().w_fill().items_center().gap(4).children(|ui| {
+                                        ui.text(name).w_fill();
+                                        for (label, step) in [("−", -1), ("+", 1)] {
+                                            if ui.button(label).small().clicked() {
+                                                update =
+                                                    Some((range.clone(), adjust(raw, kind, step)));
+                                                ui.close_popover();
+                                            }
+                                        }
+                                    });
+                                }
+                                if ui.button("移除权重").ghost().w_fill().clicked() {
+                                    update = Some((range.clone(), weight(raw).0.to_owned()));
+                                    ui.close_popover();
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }
+        if let Some((range, new)) = update {
+            text.replace_range(range, &new);
+            return;
+        }
+        if !show_suggestions {
+            return;
         }
         for s in &self.result.suggestions {
             if ui.button(s).w_fill().small().clicked() {
@@ -136,4 +196,85 @@ impl Hints {
             }
         }
     }
+}
+
+// Keep grouped NAI tags together. Edits replace only the selected byte range.
+fn groups(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    let mut depth = 0usize;
+    let mut number = false;
+    let mut start = 0;
+    let mut spans = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
+            ':' if chars.peek().is_some_and(|(_, v)| *v == ':') => {
+                chars.next();
+                if number || text[start..i].trim().parse::<f64>().is_ok() {
+                    number = !number;
+                }
+            }
+            ',' | '，' | '\n' if depth == 0 && !number => {
+                spans.push(start..i);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    spans.push(start..text.len());
+    spans
+        .into_iter()
+        .filter_map(move |span| {
+            let s = &text[span.clone()];
+            let raw = s.trim();
+            let i = span.start + s.len() - s.trim_start().len();
+            (!raw.is_empty()).then_some((i..i + raw.len(), raw))
+        })
+        .take(48)
+}
+fn weight(mut raw: &str) -> (&str, i32, Option<f64>) {
+    let mut depth = 0;
+    while raw.len() >= 2 {
+        if raw.starts_with('{') && raw.ends_with('}') {
+            depth += 1
+        } else if raw.starts_with('[') && raw.ends_with(']') {
+            depth -= 1
+        } else {
+            break;
+        }
+        raw = &raw[1..raw.len() - 1];
+    }
+    if let Some((prefix, tail)) = raw.split_once("::")
+        && let Ok(n) = prefix.parse::<f64>()
+        && n.is_finite()
+        && let Some(body) = tail.strip_suffix("::")
+    {
+        return (body, depth, Some(n));
+    }
+    (raw, depth, None)
+}
+fn adjust(raw: &str, numeric: bool, step: i32) -> String {
+    let (body, depth, number) = weight(raw);
+    if numeric {
+        let value = number.unwrap_or_else(|| 1.05f64.powi(depth)) + 0.1 * step as f64;
+        format!("{value:.1}::{body}::")
+    } else {
+        let n = depth + step;
+        let (l, r) = if n < 0 { ("[", "]") } else { ("{", "}") };
+        let count = n.unsigned_abs() as usize;
+        let core = number.map_or(body.to_owned(), |n| format!("{n}::{body}::"));
+        format!("{}{}{}", l.repeat(count), core, r.repeat(count))
+    }
+}
+#[test]
+fn selective_weights() {
+    let mut s = "雪， 1.2::ice, rain::, {red, blue}, red".to_string();
+    let (range, raw) = groups(&s).nth(1).unwrap();
+    let new = adjust(raw, true, 1);
+    s.replace_range(range, &new);
+    assert_eq!(s, "雪， 1.3::ice, rain::, {red, blue}, red");
+    assert_eq!(groups(&s).count(), 4);
+    assert_eq!(adjust("[red]", false, 1), "red");
+    assert_eq!(adjust("red", false, -1), "[red]");
 }

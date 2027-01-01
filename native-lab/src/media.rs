@@ -198,6 +198,20 @@ pub fn layout_preview(panels: &Geometry) -> Vec<u8> {
     }
     pix.take()
 }
+pub fn cover(path: &Path) -> Option<Vec<u8>> {
+    let img =
+        crop_image(path, None)?.resize_to_fill(144, 144, image::imageops::FilterType::Triangle);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
+    Some(buf.into_inner())
+}
+pub fn queue_thumb(path: &Path) -> Option<image::RgbaImage> {
+    Some(
+        crop_image(path, None)?
+            .resize_to_fill(104, 104, image::imageops::FilterType::Triangle)
+            .to_rgba8(),
+    )
+}
 #[cfg(test)]
 mod tests {
     #[test]
