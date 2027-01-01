@@ -261,12 +261,8 @@ impl Window {
                 if mini(ui, "放大", Icon::Plus, false) {
                     ed.navigate(Action::Zoom(1. / 0.85))
                 }
-                if tool(
-                    ui,
-                    if ed.view.overview { "单页" } else { "总览" },
-                    Icon::Files,
-                ) {
-                    ed.navigate(Action::Grid)
+                if tool(ui, "总览", Icon::Files) {
+                    self.show_overview();
                 }
                 if ui
                     .button("阅读")

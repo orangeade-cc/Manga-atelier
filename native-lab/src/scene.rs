@@ -31,8 +31,10 @@ pub struct View {
     pub dark: bool,
     pub overview: bool,
     pub rows: usize,
+    pub rail_start: Option<usize>,
     pub rail: f32,
     pub columns: usize,
+    pub visible_pages: Vec<usize>,
     pub grid_start: usize,
     pub active: usize,
     pub dirty: Option<usize>,
@@ -102,8 +104,10 @@ impl Default for View {
             dark: false,
             overview: false,
             rows: 5,
+            rail_start: None,
             rail: 158.,
             columns: 4,
+            visible_pages: vec![],
             grid_start: 0,
             active: 0,
             dirty: None,
@@ -192,7 +196,7 @@ impl View {
             }
             Action::Zoom(f) => {
                 self.overview = false;
-                self.zoom = (self.zoom * f).clamp(0.4, 3.)
+                self.zoom = (self.zoom * f).clamp(0.5, 4.)
             }
             Action::Fit => {
                 self.zoom = 1.;
@@ -329,8 +333,9 @@ impl View {
             self.rect(Box2(0., top, l, h - top), BG, 0.);
         }
         let row = (h - 100.) / self.rows as f32;
-        let start = i
-            .saturating_sub(self.rows / 2)
+        let start = self
+            .rail_start
+            .unwrap_or_else(|| i.saturating_sub(self.rows / 2))
             .min(count.saturating_sub(self.rows));
         for j in start..(start + self.rows).min(count) {
             let y = 94. + row * (j - start) as f32;
@@ -342,10 +347,19 @@ impl View {
             let nh = (row - 20.).max(16.);
             let page = src.page(j);
             let ratio = page.width as f32 / page.height as f32;
-            let nw = (nh * ratio).min(l - 64.);
+            let details = backend.is_none() && l >= 180. && row >= 88.;
+            let nw = (nh * ratio).min(if details {
+                (l * 0.42).min(106.)
+            } else {
+                l - 64.
+            });
             let nh = nw / ratio;
             let rect = Box2(
-                44. + (l - 52. - nw) * 0.5,
+                if details {
+                    18.
+                } else {
+                    44. + (l - 52. - nw) * 0.5
+                },
                 y + (row - 4. - nh) * 0.5,
                 nw,
                 nh,
@@ -356,24 +370,56 @@ impl View {
                 1.,
             );
             self.ops.push(Op::Pic(j, true, rect, rect));
+            let tx = if details { nw + 31. } else { 18. };
+            let ty = if details {
+                y + row * 0.5 - 34.
+            } else {
+                y + 10.
+            };
             self.text(
-                18.,
-                y + 10.,
+                tx,
+                ty,
                 12.,
                 if j == i { BLUE } else { SUB },
                 format!("{:02}", j + 1),
             );
-            if backend.is_none()
-                && let Some(status) = crate::paint::status(page)
-            {
-                let pass = status == manga_core::ReviewState::Passed;
-                self.text(
-                    17.,
-                    y + 32.,
-                    13.,
-                    if pass { 0x148059 } else { 0xc74b23 },
-                    if pass { "✓" } else { "修" },
-                );
+            if details {
+                let cap = ((l - tx - 14.) / 13.) as usize;
+                let mut label: String = page.title.chars().take(cap).collect();
+                if page.title.chars().count() > cap {
+                    label.pop();
+                    label.push('…');
+                }
+                self.text(tx, ty + 21., 13., if j == i { BLUE } else { INK }, label);
+            }
+            if backend.is_none() {
+                if let Some(status) = crate::paint::status(page) {
+                    let pass = status == manga_core::ReviewState::Passed;
+                    self.text(
+                        tx,
+                        ty + if details { 43. } else { 22. },
+                        12.,
+                        if pass { 0x148059 } else { 0xc74b23 },
+                        match (pass, details) {
+                            (true, true) => "✓ 已通过",
+                            (false, true) => "返修",
+                            (true, false) => "✓",
+                            _ => "修",
+                        },
+                    );
+                } else if details {
+                    self.text(
+                        tx,
+                        ty + 43.,
+                        12.,
+                        SUB,
+                        if page.whole {
+                            "整页".into()
+                        } else {
+                            format!("{} 格", page.panels.len())
+                        },
+                    );
+                }
             }
             self.hits.push((hit, Action::Goto(j)));
         }

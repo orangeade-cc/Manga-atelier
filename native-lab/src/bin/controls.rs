@@ -22,6 +22,8 @@ pub(super) struct Tools {
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
     seek: Option<usize>,
+    pick_drag: Option<(f32, f32)>,
+    at_end: bool,
     first: usize,
     strips: std::collections::HashMap<(String, String), Vec<String>>,
     strip_target: Option<(String, String)>,
@@ -30,7 +32,7 @@ pub(super) struct Tools {
     pub guide_layer: Option<(usize, u64, usize, atelier_native_lab::Preview)>,
     #[cfg(test)]
     pub candidate_point: Option<(f32, f32)>,
-    pub query: String,
+
     page_drag: Option<usize>,
     pan: Option<(f32, f32)>,
     pub open: Option<PathBuf>,
@@ -59,6 +61,8 @@ impl Default for Tools {
             image_drag: None,
             thumbs: Default::default(),
             seek: None,
+            pick_drag: None,
+            at_end: false,
             first: 0,
             strips: Default::default(),
             strip_target: None,
@@ -67,7 +71,7 @@ impl Default for Tools {
             guide_layer: None,
             #[cfg(test)]
             candidate_point: None,
-            query: String::new(),
+
             page_drag: None,
             pan: None,
             open: None,
@@ -155,80 +159,10 @@ impl Tools {
     pub fn busy(&self) -> bool {
         self.progress.is_some()
     }
-    pub fn overview(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
-        ui.row().gap(4).w_fill().children(|ui| {
-            if ui.button("新页").small().clicked() {
-                ed.insert(false)
-            }
-            if ui.button("复制页").small().clicked() {
-                ed.insert(true)
-            }
-            let i = ed.view.index;
-            if ui.button("上移").small().clicked() {
-                ed.move_page(i, i.saturating_sub(1))
-            }
-            if ui.button("下移").small().clicked() {
-                ed.move_page(i, i + 1)
-            }
-        });
-        if ui
-            .button("留版并删除当前页")
-            .disabled(ed.source.book.pages.len() < 2)
-            .small()
-            .clicked()
-        {
-            ed.remove_page()
-        }
-        ui.text("封面与附加页").font_semibold();
-        ui.row().gap(4).w_fill().children(|ui| {
-            for name in ["封面", "警告", "篇末关注"] {
-                if ui
-                    .button(name)
-                    .w_fill()
-                    .small()
-                    .disabled(name == "封面" && ed.panel().is_none_or(|f| f.image.is_none()))
-                    .clicked()
-                {
-                    ed.supplement(name)
-                }
-            }
-        });
-        let mut title = ed.page().title.clone();
-        *input = ui
-            .key(("title", ed.view.index), |ui| {
-                ui.text_input(&mut title).w_fill().response()
-            })
-            .focused();
-        if title != ed.page().title {
-            ed.change(|p| p.title = title)
-        }
-        *input |= ui
-            .text_input(&mut self.query)
-            .placeholder("页码、标题或台词")
-            .w_fill()
-            .response()
-            .focused();
-        let query = self.query.trim();
-        let mut action = None;
-        for (i, p) in ed.source.book.pages.iter().enumerate() {
-            if !query.is_empty()
-                && query.parse::<usize>().ok() != Some(i + 1)
-                && !p.title.contains(query)
-                && !p.bubbles.iter().any(|b| b.text.contains(query))
-            {
-                continue;
-            }
-            if ui
-                .button(format!("{:02}   {}", i + 1, p.title))
-                .w_fill()
-                .clicked()
-            {
-                action = Some(Action::Goto(i))
-            }
-        }
-        if let Some(a) = action {
-            ed.navigate(a)
-        }
+    pub(super) fn export_page(&mut self, ed: &mut Editor, ui: &mut Ui<'_>) {
+        self.switch(ed, Mode::Export);
+        self.all = false;
+        ui.show_file_dialog("out", cpui::FileDialog::open_folder().title("选择输出目录"));
     }
     pub fn frame_bounds(&self, ed: &Editor) -> Option<Box2> {
         if self.mode != Mode::Frames || ed.page().whole {
@@ -966,105 +900,6 @@ fn frames(
             }
         }
     }
-    if f.image.is_some() && !f.candidates.is_empty() {
-        let order = tools.strip(ed);
-        let count = order.len();
-        let mut shift = 0.;
-        ui.row().w_fill().items_center().gap(5).children(|ui| {
-            ui.text(format!("候选稿   {count}"))
-                .font_semibold()
-                .w_fill();
-            if mini(ui, "向左滚动", Icon::ChevronLeft, tools.first == 0) {
-                shift = -192.;
-            }
-            if mini(ui, "向右滚动", Icon::ChevronRight, count <= 4) {
-                shift = 192.;
-            }
-        });
-        let (_, area) = ui
-            .scroll()
-            .flex_row()
-            .w_fill()
-            .h(88)
-            .gap(5)
-            .children_with_response(|ui| {
-                for (pos, &k) in order.iter().enumerate() {
-                    if pos + 2 < tools.first || pos > tools.first + 10 {
-                        ui.column().w(59).h(76).children(|_| {});
-                        continue;
-                    }
-                    let name = if k == 0 {
-                        f.image.as_ref().unwrap()
-                    } else {
-                        &f.candidates[k - 1].image
-                    };
-                    let crop = if k == 0 {
-                        f.crop
-                    } else {
-                        f.candidates[k - 1].crop
-                    };
-                    let key = format!("{name}:{crop:?}");
-                    if !tools.thumbs.contains_key(&key)
-                        && let Some(raw) = atelier_native_lab::thumbnail(&ed.root, name, crop)
-                        && let Some(img) =
-                            cpui::Bitmap::from_rgba(raw.width(), raw.height(), raw.into_raw())
-                    {
-                        if tools.thumbs.len() >= 16 {
-                            tools.thumbs.clear()
-                        }
-                        tools.thumbs.insert(key.clone(), img);
-                    }
-                    ui.column()
-                        .w(59)
-                        .h(76)
-                        .p(2)
-                        .bg(Color::hex(if k == 0 { 0x1468dc } else { 0xe2e6ec }))
-                        .children(|ui| {
-                            if let Some(img) = tools.thumbs.get(&key) {
-                                let response = ui.image(img).size(55, 72).response();
-                                #[cfg(test)]
-                                if k == 1 {
-                                    let b = response.rect();
-                                    tools.candidate_point = Some((b.x + b.w / 2., b.y + b.h / 2.));
-                                }
-                                ui.context_menu(&response).children(|ui| {
-                                    if ui
-                                        .menu_item("打开所在位置")
-                                        .icon(Icon::FolderOpen)
-                                        .clicked()
-                                    {
-                                        let path = ed.root.join("assets").join(name);
-                                        if path.is_file() {
-                                            let _ = std::process::Command::new("explorer.exe")
-                                                .arg("/select,")
-                                                .arg(path)
-                                                .spawn();
-                                        }
-                                    }
-                                });
-                                if response.clicked() && k > 0 {
-                                    ed.choose(k - 1)
-                                }
-                            } else if ui.button(k + 1).clicked() && k > 0 {
-                                ed.choose(k - 1)
-                            }
-                        });
-                }
-            });
-        let x = ui.scroll_offset_x(&area);
-        let width = area.rect().w.max(64.);
-        let next = if let Some(pos) = tools.seek.take() {
-            let left = pos as f32 * 64.;
-            x.clamp((left + 59. - width).max(0.), left)
-        } else {
-            (x + shift).max(0.)
-        };
-        if next != x {
-            ui.set_scroll_offset_x(&area, next);
-            ui.request_repaint();
-        }
-        tools.first = (next / 64.) as usize;
-    }
     ui.row().w_fill().gap(3).children(|ui| {
         if ui
             .button("导入")
@@ -1277,4 +1112,170 @@ fn frames(
     {
         studio.section = Section::Roles
     }
+}
+
+pub(super) fn candidates(
+    ui: &mut Ui<'_>,
+    ed: &mut Editor,
+    tools: &mut Tools,
+    studio: &mut Studio,
+) -> bool {
+    let mut copied = false;
+    let Some(f) = ed.panel().cloned() else {
+        return false;
+    };
+    if f.image.is_some() && !f.candidates.is_empty() {
+        let (_, h) = ui.window_size();
+        let limit = (h - 535.).clamp(135., 290.);
+        let height = studio.prefs.picks.unwrap_or(136.).clamp(110., limit);
+        let grip = ui.custom_area(82, Sizing::FILL, 9).opaque().response();
+        if grip.hovered() || tools.pick_drag.is_some() {
+            ui.set_cursor(cpui::CursorIcon::ResizeVertical);
+        }
+        if grip.double_clicked() {
+            studio.prefs.picks = None;
+            tools.pick_drag = None;
+            studio.save_settings();
+            ui.request_repaint();
+        } else if grip.pressed()
+            && ui.input().pressed
+            && let Some((_, y)) = ui.pointer()
+        {
+            tools.pick_drag = Some((height, y));
+        }
+        if let Some((old, y)) = tools.pick_drag {
+            if let Some((_, now)) = ui.pointer() {
+                studio.prefs.picks = Some((old + y - now).round().clamp(110., limit));
+            }
+            if !ui.input().down {
+                tools.pick_drag = None;
+                studio.save_settings();
+            }
+            ui.request_repaint();
+        }
+        let th = height - 60.;
+        let tw = (th * 0.76).round();
+        let step = tw + 5.;
+        let order = tools.strip(ed);
+        let count = order.len();
+        let mut shift = 0.;
+        ui.row().w_fill().items_center().gap(5).children(|ui| {
+            ui.text(format!("候选稿   {count}"))
+                .font_semibold()
+                .w_fill();
+            if mini(ui, "向左滚动", Icon::ChevronLeft, tools.first == 0) {
+                shift = -step * 2.;
+            }
+            if mini(ui, "向右滚动", Icon::ChevronRight, tools.at_end) {
+                shift = step * 2.;
+            }
+        });
+        let (_, area) = ui
+            .scroll()
+            .flex_row()
+            .w_fill()
+            .h(th + 12.)
+            .gap(5)
+            .children_with_response(|ui| {
+                for (pos, &k) in order.iter().enumerate() {
+                    if pos + 2 < tools.first || pos > tools.first + 15 {
+                        ui.column().w(tw).h(th).children(|_| {});
+                        continue;
+                    }
+                    let name = if k == 0 {
+                        f.image.as_ref().unwrap()
+                    } else {
+                        &f.candidates[k - 1].image
+                    };
+                    let crop = if k == 0 {
+                        f.crop
+                    } else {
+                        f.candidates[k - 1].crop
+                    };
+                    let key = format!("{name}:{crop:?}");
+                    if !tools.thumbs.contains_key(&key)
+                        && let Some(raw) = atelier_native_lab::thumbnail(&ed.root, name, crop)
+                        && let Some(img) =
+                            cpui::Bitmap::from_rgba(raw.width(), raw.height(), raw.into_raw())
+                    {
+                        if tools.thumbs.len() >= 32 {
+                            tools.thumbs.clear()
+                        }
+                        tools.thumbs.insert(key.clone(), img);
+                    }
+                    let neutral = Color::hex(if ed.view.dark { 0x343944 } else { 0xe2e6ec });
+                    let (_, response) = ui
+                        .column()
+                        .w(tw)
+                        .h(th)
+                        .p(2)
+                        .bg(if k == 0 {
+                            Color::hex(0x1468dc)
+                        } else {
+                            neutral
+                        })
+                        .children_with_response(|ui| {
+                            ui.column()
+                                .fill()
+                                .gap(0)
+                                .p(0)
+                                .items_center()
+                                .justify_center()
+                                .bg(neutral)
+                                .children(|ui| {
+                                    if let Some(img) = tools.thumbs.get(&key) {
+                                        let (iw, ih) = img.size();
+                                        let scale =
+                                            ((tw - 4.) / iw as f32).min((th - 4.) / ih as f32);
+                                        ui.image(img).size(iw as f32 * scale, ih as f32 * scale);
+                                    } else {
+                                        ui.text(k + 1);
+                                    }
+                                });
+                        });
+                    #[cfg(test)]
+                    if k == 1 {
+                        let b = response.rect();
+                        tools.candidate_point = Some((b.x + b.w / 2., b.y + b.h / 2.));
+                    }
+                    ui.context_menu(&response).children(|ui| {
+                        if ui.menu_item("复制图片").icon(Icon::Files).clicked() {
+                            copied = super::context::copy_asset(ui, ed, name, crop);
+                        }
+
+                        if ui
+                            .menu_item("打开所在位置")
+                            .icon(Icon::FolderOpen)
+                            .clicked()
+                        {
+                            let path = ed.root.join("assets").join(name);
+                            if path.is_file() {
+                                let _ = std::process::Command::new("explorer.exe")
+                                    .arg("/select,")
+                                    .arg(path)
+                                    .spawn();
+                            }
+                        }
+                    });
+                    if response.clicked() && k > 0 {
+                        ed.choose(k - 1)
+                    }
+                }
+            });
+        let x = ui.scroll_offset_x(&area);
+        let width = area.rect().w.max(step);
+        let next = if let Some(pos) = tools.seek.take() {
+            let left = pos as f32 * step;
+            x.clamp((left + tw - width).max(0.), left)
+        } else {
+            (x + shift).max(0.)
+        };
+        if next != x {
+            ui.set_scroll_offset_x(&area, next);
+            ui.request_repaint();
+        }
+        tools.at_end = x + width >= count as f32 * step - 6.;
+        tools.first = (next / step) as usize;
+    }
+    copied
 }

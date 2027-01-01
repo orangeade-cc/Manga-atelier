@@ -25,6 +25,8 @@ pub struct Preferences {
     pub reconnect: bool,
     pub translate: bool,
     pub online_tags: bool,
+    pub picks: Option<f32>,
+    pub tile: Option<f32>,
     pub rail: Option<f32>,
     pub columns: Option<usize>,
     pub layer_pos: Option<(f32, f32)>,
@@ -41,6 +43,8 @@ pub struct Preferences {
 #[serde(default)]
 pub struct WorkspaceLayout {
     sidebar: Option<f32>,
+    picks: Option<f32>,
+    tile: Option<f32>,
     rail: Option<f32>,
     rows: Option<usize>,
     columns: Option<usize>,
@@ -50,6 +54,8 @@ impl Preferences {
     fn layout(&self) -> WorkspaceLayout {
         WorkspaceLayout {
             sidebar: self.sidebar,
+            picks: self.picks,
+            tile: self.tile,
             rail: self.rail,
             rows: self.rows,
             columns: self.columns,
@@ -58,6 +64,8 @@ impl Preferences {
     }
     fn apply_layout(&mut self, space: WorkspaceLayout) {
         self.sidebar = space.sidebar;
+        self.picks = space.picks;
+        self.tile = space.tile;
         self.rail = space.rail;
         self.rows = space.rows;
         self.columns = space.columns;
@@ -749,6 +757,8 @@ impl Studio {
                 default_artist: self.prefs.default_artist.clone(),
                 default_style: self.prefs.default_style.clone(),
                 sidebar: self.prefs.sidebar,
+                picks: self.prefs.picks,
+                tile: self.prefs.tile,
                 rail: self.prefs.rail,
                 columns: self.prefs.columns,
                 rows: self.prefs.rows,

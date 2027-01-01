@@ -113,7 +113,7 @@ impl Window {
         }
         match id {
             "fit" => self.ed.navigate(Action::Fit),
-            "overview" => self.ed.navigate(Action::Grid),
+            "overview" => self.show_overview(),
             "frame" | "crop" => {
                 self.tools.switch(&mut self.ed, Mode::Frames);
                 self.tools.pan_image = id == "crop";

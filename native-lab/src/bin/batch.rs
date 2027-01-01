@@ -8,6 +8,11 @@ fn targets(page: &Page) -> &[Panel] {
     }
 }
 impl Studio {
+    pub(crate) fn redraw_page(&mut self, page: &Page) {
+        self.chosen.clear();
+        self.toggle_page(page);
+        self.section = Section::Batch;
+    }
     pub fn toggle_page(&mut self, page: &Page) {
         let frames = targets(page);
         let remove = frames

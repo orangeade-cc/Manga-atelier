@@ -127,6 +127,14 @@ impl Window {
                         {
                             self.dock.drag = Some((px - x, py - y))
                         }
+                        if !ed.group.is_empty()
+                            && ui
+                                .button(format!("取消多选 {}", ed.group.len()))
+                                .small()
+                                .clicked()
+                        {
+                            ed.group.clear();
+                        }
                         if mini(ui, "关闭", Icon::Close, false) {
                             self.dock.open = false;
                         }
@@ -142,7 +150,14 @@ impl Window {
                                     (Icon::Image, "贴图".to_owned())
                                 } else {
                                     (
-                                        Icon::Type,
+                                        if b.style
+                                            .as_ref()
+                                            .is_some_and(|s| s.shape == manga_core::Shape::Text)
+                                        {
+                                            Icon::Type
+                                        } else {
+                                            Icon::Callout
+                                        },
                                         b.text
                                             .chars()
                                             .take(8)
@@ -172,6 +187,29 @@ impl Window {
                                     .rounded_md()
                                     .bg(if active { selected } else { bg })
                                     .children(|ui| {
+                                        if let Some(i) = bubble {
+                                            let mut chosen = ed.group.contains(id);
+                                            if ui
+                                                .checkbox(&mut chosen, "")
+                                                .disabled(hidden || locked)
+                                                .changed()
+                                            {
+                                                self.studio.section = Section::Main;
+                                                self.tools.switch(ed, Mode::Edit);
+                                                if chosen {
+                                                    ed.group.insert(id.clone());
+                                                    ed.selected = Some(i)
+                                                } else {
+                                                    ed.group.remove(id);
+                                                    ed.selected = ed
+                                                        .page()
+                                                        .bubbles
+                                                        .iter()
+                                                        .position(|v| ed.group.contains(&v.id));
+                                                }
+                                                self.field_epoch += 1;
+                                            }
+                                        }
                                         let r = ui
                                             .button(&label)
                                             .icon(icon)
@@ -185,7 +223,7 @@ impl Window {
                                             self.studio.section = Section::Main;
                                             if let Some(i) = bubble {
                                                 self.tools.switch(ed, Mode::Edit);
-                                                ed.select_object(i, false)
+                                                ed.select_object(i, ui.input().shift)
                                             } else if let Some(i) = frame {
                                                 self.tools.switch(ed, Mode::Frames);
                                                 ed.view.active = i;

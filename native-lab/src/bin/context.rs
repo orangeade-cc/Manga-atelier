@@ -3,21 +3,9 @@ impl Window {
     pub(super) fn copy_picture(&mut self, ui: &mut Ui<'_>) {
         let Some(panel) = self.ed.panel() else { return };
         let Some(name) = &panel.image else { return };
-        let png = if panel.crop.is_some() {
-            atelier_native_lab::media::crop_data(
-                &self.ed.root.join("assets").join(name),
-                panel.crop,
-            )
-            .ok()
-            .map(|v| v.0)
-        } else {
-            atelier_native_lab::original_png(&self.ed.root, name)
-        };
-        if let Some(image) = png.and_then(cpui::ClipboardImage::from_png) {
-            ui.copy_image(image);
+        let (name, crop) = (name.clone(), panel.crop);
+        if copy_asset(ui, &mut self.ed, &name, crop) {
             self.copied = None;
-        } else {
-            self.ed.error = "图片读取失败".into()
         }
     }
     pub(super) fn context(&mut self, ui: &mut Ui<'_>, hit: &cpui::Response) {
@@ -36,29 +24,7 @@ impl Window {
         }
         ui.context_menu(hit).children(|ui| {
             if let Some(Action::Goto(i)) = self.context_target {
-                if i >= self.ed.source.book.pages.len() {
-                    return;
-                }
-                if ui.menu_item("打开此页").icon(Icon::Eye).clicked() {
-                    self.ed.navigate(Action::Goto(i))
-                }
-                if ui.menu_item("在后面插入新页").icon(Icon::Plus).clicked() {
-                    self.ed.navigate(Action::Goto(i));
-                    self.ed.insert(false)
-                }
-                if ui.menu_item("复制此页").icon(Icon::Files).clicked() {
-                    self.ed.navigate(Action::Goto(i));
-                    self.ed.insert(true)
-                }
-                if ui
-                    .menu_item("留版并删除此页")
-                    .icon(Icon::Trash)
-                    .disabled(self.ed.source.book.pages.len() < 2)
-                    .clicked()
-                {
-                    self.ed.navigate(Action::Goto(i));
-                    self.ed.remove_page()
-                }
+                page_menu(ui, &mut self.ed, &mut self.tools, &mut self.studio, i);
                 return;
             }
             if self.tools.mode == Mode::Edit
@@ -158,4 +124,76 @@ impl Window {
             }
         });
     }
+}
+
+pub(super) fn copy_asset(
+    ui: &mut Ui<'_>,
+    ed: &mut Editor,
+    name: &str,
+    crop: Option<[f64; 4]>,
+) -> bool {
+    let png = if crop.is_some() {
+        atelier_native_lab::media::crop_data(&ed.root.join("assets").join(name), crop)
+            .ok()
+            .map(|v| v.0)
+    } else {
+        atelier_native_lab::original_png(&ed.root, name)
+    };
+    if let Some(image) = png.and_then(cpui::ClipboardImage::from_png) {
+        ui.copy_image(image);
+        return true;
+    } else {
+        ed.error = "图片读取失败".into()
+    }
+    false
+}
+
+pub(super) fn page_menu(
+    ui: &mut Ui<'_>,
+    ed: &mut Editor,
+    tools: &mut Tools,
+    studio: &mut Studio,
+    i: usize,
+) -> bool {
+    if i >= ed.source.book.pages.len() {
+        return false;
+    }
+    let action = if ui.menu_item("打开此页").icon(Icon::Eye).clicked() {
+        0
+    } else if ui.menu_item("在后面插入新页").icon(Icon::Plus).clicked() {
+        1
+    } else if ui.menu_item("复制此页").icon(Icon::Files).clicked() {
+        2
+    } else if ui.menu_item("选格重画…").icon(Icon::Redo).clicked() {
+        3
+    } else if ui
+        .menu_item("导出此页…")
+        .disabled(tools.busy())
+        .icon(Icon::Download)
+        .clicked()
+    {
+        4
+    } else if ui
+        .menu_item("留版并删除此页")
+        .icon(Icon::Trash)
+        .disabled(ed.source.book.pages.len() < 2)
+        .clicked()
+    {
+        5
+    } else {
+        return false;
+    };
+    ed.navigate(Action::Goto(i));
+    match action {
+        1 => ed.insert(false),
+        2 => ed.insert(true),
+        3 => studio.redraw_page(ed.page()),
+        4 => {
+            studio.section = Section::Main;
+            tools.export_page(ed, ui)
+        }
+        5 => ed.remove_page(),
+        _ => {}
+    }
+    true
 }

@@ -172,6 +172,11 @@ fn plan(v: &View, count: usize, direction: isize) -> Vec<Key> {
             }
         }
     }
+    for &i in &v.visible_pages {
+        if i < count {
+            jobs.push((i, true));
+        }
+    }
     for op in &v.ops {
         if let Op::Pic(i, true, ..) = *op
             && !jobs.contains(&(i, true))

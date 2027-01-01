@@ -8,6 +8,7 @@ mod float_bar;
 mod fonts;
 mod gallery;
 mod library;
+mod overview;
 mod reader_view;
 mod shelf;
 mod spec;
@@ -55,6 +56,8 @@ struct Window {
     inline: Option<(String, String)>,
     context_target: Option<Action>,
     advanced_text: bool,
+    views: std::collections::HashMap<String, (f32, (f32, f32))>,
+    overview: overview::Overview,
     dock: dock::Dock,
     picking: bool,
 }
@@ -90,6 +93,8 @@ impl Window {
             inline: None,
             context_target: None,
             advanced_text: false,
+            views: Default::default(),
+            overview: Default::default(),
             dock: Default::default(),
             picking: false,
         })
@@ -143,8 +148,7 @@ impl Window {
             return;
         }
         if ed.view.overview {
-            ui.text("全书总览").muted();
-            self.tools.overview(ui, ed, &mut self.input);
+            self.input = false;
             return;
         }
         ui.row().w_fill().items_center().gap(6).children(|ui| {
@@ -463,7 +467,8 @@ impl App for Window {
         let dark = self.studio.prefs.dark;
         appearance::theme(ui, dark);
         self.ed.view.dark = dark;
-        let settings_open = ui.is_dialog_open("preferences") || ui.is_dialog_open("palette");
+        let settings_open =
+            self.overview.open || ui.is_dialog_open("preferences") || ui.is_dialog_open("palette");
         let side = self
             .studio
             .prefs
@@ -481,7 +486,13 @@ impl App for Window {
             .studio
             .prefs
             .rail
-            .unwrap_or(158.)
+            .unwrap_or_else(|| {
+                if w >= 1150. {
+                    (w * 0.14).round().clamp(180., 235.)
+                } else {
+                    158.
+                }
+            })
             .clamp(108., (w - side - 400.).clamp(158., 300.));
         self.ed.view.columns = self.studio.prefs.columns.unwrap_or(4).clamp(2, 6);
         let focused = ui.window_focused();
@@ -511,6 +522,8 @@ impl App for Window {
                 Err(e) => self.ed.error = e,
             }
         }
+        let previous_page = self.ed.page().id.clone();
+        let previous_pose = (self.ed.view.zoom, self.ed.view.pan);
         if !settings_open
             && let Some(path) = ui
                 .dropped_files()
@@ -532,15 +545,27 @@ impl App for Window {
             && !self.ed.view.overview
             && ui.input().command
             && ui.input().scroll != 0.
-            && ui.pointer().is_some_and(|(x, _)| x < w - side)
+            && let Some((x, y)) = ui.pointer()
+            && let Some((paper, clip)) = self.ed.view.paper()
+            && clip.has(x, y)
         {
-            self.ed.navigate(Action::Zoom(if ui.input().scroll > 0. {
-                1.1
+            let before = self.ed.view.zoom;
+            self.ed.navigate(Action::Zoom(if ui.input().scroll < 0. {
+                1.12
             } else {
-                1. / 1.1
-            }))
+                1. / 1.12
+            }));
+            let delta = self.ed.view.zoom / before - 1.;
+            self.ed.view.pan.0 -= (x - paper.0 - paper.2 / 2.) * delta;
+            self.ed.view.pan.1 -= (y - paper.1 - paper.3 / 2.) * delta;
         }
 
+        if self.overview.open && ui.key_pressed(Key::Escape) {
+            self.overview.open = false;
+            self.overview.dragging = None;
+            self.overview.movement = None;
+            ui.clear_focus();
+        }
         let save = ui.shortcut_pressed(Shortcut::command('s'));
         if !settings_open && ui.key_pressed(Key::Escape) && self.inline.take().is_some() {
             self.input = false;
@@ -699,6 +724,8 @@ impl App for Window {
                         && self.ed.panel().is_some_and(|f| !f.candidates.is_empty())
                     {
                         self.tools.cycle(&mut self.ed, k == Key::Right);
+                    } else if matches!(act, Action::Grid) {
+                        self.show_overview();
                     } else {
                         self.ed.navigate(act)
                     }
@@ -737,6 +764,29 @@ impl App for Window {
                         .custom_area(0, Sizing::FILL, Sizing::FILL)
                         .opaque()
                         .response();
+                    if self.overview.open {
+                        return;
+                    }
+                    if hit.hovered()
+                        && !settings_open
+                        && !ui.input().command
+                        && ui.input().scroll != 0.
+                        && ui.pointer().is_some_and(|(x, _)| x < self.ed.view.rail)
+                    {
+                        let v = &mut self.ed.view;
+                        let n = self.ed.source.book.pages.len();
+                        let start = v.rail_start.unwrap_or_else(|| {
+                            v.index
+                                .saturating_sub(v.rows / 2)
+                                .min(n.saturating_sub(v.rows))
+                        });
+                        v.rail_start = Some(
+                            start
+                                .saturating_add_signed(if ui.input().scroll > 0. { 1 } else { -1 })
+                                .min(n.saturating_sub(v.rows)),
+                        );
+                        return;
+                    }
                     if self.ed.view.overview
                         && hit.hovered()
                         && ui.input().scroll != 0.
@@ -846,7 +896,17 @@ impl App for Window {
                             .p(12)
                             .gap(7)
                             .bg(surface)
-                            .children(|ui| self.studio.actions(&self.ed, ui));
+                            .children(|ui| {
+                                if controls::candidates(
+                                    ui,
+                                    &mut self.ed,
+                                    &mut self.tools,
+                                    &mut self.studio,
+                                ) {
+                                    self.copied = None;
+                                }
+                                self.studio.actions(&self.ed, ui)
+                            });
                     }
                 });
             });
@@ -863,10 +923,26 @@ impl App for Window {
                 self.docking(ui, side);
             }
         }
+        self.ed.view.visible_pages.clear();
+        if self.overview.open {
+            self.page_browser(ui);
+        }
         self.studio.preferences_dialog(ui, side);
         if save || self.ed.due() {
             self.ed.save();
             self.discard = false
+        }
+        if previous_page != self.ed.page().id {
+            self.views.insert(previous_page, previous_pose);
+            let (zoom, pan) = self
+                .views
+                .get(&self.ed.page().id)
+                .copied()
+                .unwrap_or((1., (0., 0.)));
+            self.ed.view.zoom = zoom;
+            self.ed.view.pan = pan;
+            self.ed.view.rail_start = None;
+            ui.request_repaint();
         }
         self.ed.view.canvas(&self.ed.source, w - side, h);
         if std::mem::take(&mut self.ed.reordered) {
@@ -902,6 +978,21 @@ impl App for Window {
         self.ed.save()
     }
     fn paint(&mut self, _tag: u32, f: &mut Frame<'_>, r: Rect) {
+        if _tag == 83 {
+            return;
+        }
+        if _tag == 84 {
+            self.draw_overview(f, r);
+            return;
+        }
+        if _tag == 82 {
+            f.rounded(
+                Rect::new(r.x + r.w / 2. - 20., r.y + 3., 40., 3.),
+                1.5,
+                Color::hex(0x919bad),
+            );
+            return;
+        }
         if _tag == 81 {
             return;
         }
@@ -1530,7 +1621,7 @@ mod tests {
                     }
                     snap(&mut wide, "layers.png");
                     for (from, to) in [
-                        ((158., 350.), (205., 350.)),
+                        ((202., 350.), (222., 350.)),
                         ((1042., 450.), (990., 450.)),
                         ((840., 128.), (350., 240.)),
                     ] {
@@ -1560,7 +1651,7 @@ mod tests {
                     desk.frame(&mut wide, &mut app);
                     assert_eq!(app.ed.page().stack.iter().rev().nth(2), Some(&top));
                     app.ed.undo(false);
-                    assert_eq!(app.ed.view.rail, 205.);
+                    assert_eq!(app.ed.view.rail, 222.);
                     assert_eq!(app.studio.prefs.sidebar, Some(450.));
                     assert!(app.studio.prefs.layer_pos.is_some());
                     app.dock.open = false;
@@ -1587,12 +1678,32 @@ mod tests {
                         assert!(ready(&app), "missing thumbnail in group {start}");
                         desk.frame(&mut wide, &mut app);
                     }
-                    snap(&mut wide, "overview.png");
+                    snap(&mut wide, "grid.png");
                     app.ed.navigate(Action::Grid);
                     app.studio.prefs.columns = None;
                     for _ in 0..3 {
                         desk.frame(&mut wide, &mut app);
                     }
+                    app.show_overview();
+                    for _ in 0..12 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "overview.png");
+                    assert!(!app.ed.view.visible_pages.is_empty());
+                    desk.input.push_key(Key::Escape);
+                    desk.frame(&mut wide, &mut app);
+                    assert!(!app.overview.open);
+                    app.ed.navigate(Action::Zoom(2.));
+                    app.ed.view.pan = (32., 55.);
+                    desk.input.push_key(Key::Down);
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.view.zoom, 1.);
+                    desk.input.push_key(Key::Up);
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.view.zoom, 2.);
+                    assert_eq!(app.ed.view.pan, (32., 55.));
+                    app.ed.navigate(Action::Fit);
+                    app.test_browser(&mut desk, &mut wide);
                     let mut saved = app.ed.page().artist.clone().unwrap();
                     for (title, file) in [
                         ("雪国 · 朱红", "snow.png"),
@@ -1749,6 +1860,22 @@ mod tests {
                 .save(Path::new(&path).with_file_name("frames.png"))
                 .unwrap();
         }
+        for (y, down, press) in [
+            (779., true, true),
+            (730., true, false),
+            (730., false, false),
+        ] {
+            ctx.input.pointer = Some((1024., y));
+            ctx.input.down = down;
+            ctx.input.pressed = press;
+            ctx.input.released = !down;
+            ctx.frame(&mut screen, &mut app);
+        }
+        assert_eq!(app.studio.prefs.picks, Some(185.));
+        for _ in 0..3 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        snap(&mut screen, "candidates.png");
         let num = app.ed.generation;
         ctx.input.pointer = app.tools.candidate_point;
         ctx.input.down = true;
