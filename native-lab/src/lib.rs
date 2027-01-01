@@ -9,14 +9,15 @@ use tiny_skia::{
 pub struct Source {
     pub book: Book,
     files: HashMap<String, Pixmap>,
-    font: ab_glyph::FontVec,
+    glyphs: std::cell::RefCell<stream::Lru<(char, u32)>>,
+    font: std::sync::OnceLock<ab_glyph::FontVec>,
 }
 fn ink(color: Color) -> Paint<'static> {
     let mut paint = Paint::default();
     paint.set_color(color);
     paint
 }
-fn draw_frame(dst: &mut Pixmap, p: &Panel, files: &HashMap<String, Pixmap>) {
+fn draw_frame(dst: &mut Pixmap, p: &Panel, image: Option<&Pixmap>) {
     let [x, y, w, h] = p.rect.map(|n| n as f32);
     let (x, w) = (x * dst.width() as f32, w * dst.width() as f32);
     let (y, h) = (y * dst.height() as f32, h * dst.height() as f32);
@@ -36,7 +37,7 @@ fn draw_frame(dst: &mut Pixmap, p: &Panel, files: &HashMap<String, Pixmap>) {
         pb.finish().unwrap()
     };
     let mut paint = ink(Color::from_rgba8(232, 236, 242, 255));
-    if let Some(src) = p.image.as_ref().and_then(|n| files.get(n)) {
+    if let Some(src) = image {
         let [a, b, c, d] = p.crop.unwrap_or([0., 0., 1., 1.]).map(|n| n as f32);
         let [z, u, v] = p.framing.unwrap_or([1., 0.5, 0.5]).map(|n| n as f32);
         let (sw, sh) = (src.width() as f32, src.height() as f32);
@@ -111,11 +112,39 @@ impl Source {
                 );
             }
         }
-        let bytes =
-            std::fs::read(Path::new(&std::env::var("WINDIR").unwrap()).join("Fonts/msyh.ttc"))
-                .unwrap();
-        let font = ab_glyph::FontVec::try_from_vec(bytes).unwrap();
-        Self { book, files, font }
+        Self {
+            book,
+            files,
+            glyphs: std::cell::RefCell::new(stream::Lru::new(2 * 1024 * 1024)),
+            font: Default::default(),
+        }
+    }
+    pub fn open_stream(dir: &Path) -> Result<Self, String> {
+        let book = Project::open(dir, false)
+            .and_then(|db| db.snapshot(None))
+            .map_err(|e| e.to_string())?
+            .book;
+        book.validate().map_err(|e| e.to_string())?;
+        if book.pages.is_empty() {
+            return Err("工程还没有页面".into());
+        }
+        Ok(Self {
+            book,
+            files: Default::default(),
+            glyphs: std::cell::RefCell::new(stream::Lru::new(2 * 1024 * 1024)),
+            font: Default::default(),
+        })
+    }
+    fn font(&self) -> &ab_glyph::FontVec {
+        self.font.get_or_init(|| {
+            let root = Path::new(&std::env::var("WINDIR").unwrap()).join("Fonts");
+            ["msyh.ttc", "msyh.ttf", "simsun.ttc"]
+                .iter()
+                .find_map(|name| {
+                    ab_glyph::FontVec::try_from_vec(std::fs::read(root.join(name)).ok()?).ok()
+                })
+                .expect("Microsoft YaHei or SimSun required")
+        })
     }
     pub fn page(&self, i: usize) -> &Page {
         &self.book.pages[i]
@@ -128,12 +157,27 @@ impl Source {
         let mut pix = Pixmap::new(w, h).unwrap();
         pix.fill(Color::WHITE);
         if let Some(full) = p.full.as_ref().filter(|_| p.whole) {
-            draw_frame(&mut pix, full, &self.files)
+            draw_frame(
+                &mut pix,
+                full,
+                full.image.as_ref().and_then(|n| self.files.get(n)),
+            )
         } else {
             for f in &p.panels {
-                draw_frame(&mut pix, f, &self.files)
+                draw_frame(
+                    &mut pix,
+                    f,
+                    f.image.as_ref().and_then(|n| self.files.get(n)),
+                )
             }
         }
+        self.lettering(i, &mut pix);
+        RgbaImage::from_raw(w, h, pix.take()).unwrap()
+    }
+    fn lettering(&self, i: usize, pix: &mut Pixmap) {
+        let p = self.page(i);
+        let (w, h) = (pix.width(), pix.height());
+        let s = w as f32 / p.width as f32;
         for b in p.bubbles.iter().filter(|b| !b.hidden) {
             let Some(st) = b.style.as_ref() else { continue };
             let (cx, cy) = (b.center[0] as f32 * w as f32, b.center[1] as f32 * h as f32);
@@ -193,20 +237,42 @@ impl Source {
             }
             for (j, ch) in b.text.chars().enumerate() {
                 use ab_glyph::Font;
-                let Some(glyph) = self
-                    .font
-                    .outline_glyph(self.font.glyph_id(ch).with_scale(fs * 1.3))
-                else {
+                let key = (ch, fs.to_bits());
+                let mut cache = self.glyphs.borrow_mut();
+                if !cache.touch(&key) {
+                    let Some(glyph) = self
+                        .font()
+                        .outline_glyph(self.font().glyph_id(ch).with_scale((fs * 1.3).min(600.)))
+                    else {
+                        continue;
+                    };
+                    let bounds = glyph.px_bounds();
+                    let Some(mut mask) = Pixmap::new(bounds.width() as u32, bounds.height() as u32)
+                    else {
+                        continue;
+                    };
+                    let stride = mask.width() as usize;
+                    glyph.draw(|x, y, c| {
+                        mask.data_mut()[(y as usize * stride + x as usize) * 4 + 3] =
+                            (c * 255.) as u8
+                    });
+                    cache.put(key, mask);
+                }
+                let Some(m) = cache.pixels.get(&key) else {
                     continue;
                 };
-                let m = glyph.px_bounds();
                 let step = (j as f32 - (n - 1.) * 0.5) * fs * 1.07;
-                let x =
-                    (cx - m.width() * 0.5 + if st.horizontal { step } else { 0. }).round() as i32;
-                let y =
-                    (cy - m.height() * 0.5 + if st.horizontal { 0. } else { step }).round() as i32;
-                glyph.draw(|dx, dy, coverage| {
-                    let a = (coverage * 255.) as u8;
+                let x = (cx - m.width() as f32 * 0.5 + if st.horizontal { step } else { 0. })
+                    .round() as i32;
+                let y = (cy - m.height() as f32 * 0.5 + if st.horizontal { 0. } else { step })
+                    .round() as i32;
+                for (at, pixel) in m.data().as_chunks::<4>().0.iter().enumerate() {
+                    let a = pixel[3];
+                    if a == 0 {
+                        continue;
+                    }
+                    let dx = at % m.width() as usize;
+                    let dy = at / m.width() as usize;
                     let (u, v) = (x + dx as i32, y + dy as i32);
                     if u >= 0 && v >= 0 && u < w as i32 && v < h as i32 {
                         let off = (v as usize * w as usize + u as usize) * 4;
@@ -214,14 +280,14 @@ impl Source {
                             *c = ((*c as u16 * (255 - a) as u16) / 255) as u8;
                         }
                     }
-                });
+                }
             }
         }
-        RgbaImage::from_raw(w, h, pix.take()).unwrap()
     }
 }
 pub mod bench;
 pub mod scene;
+pub mod stream;
 
 #[cfg(test)]
 mod tests {

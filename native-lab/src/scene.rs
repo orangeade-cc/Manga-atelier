@@ -280,7 +280,10 @@ impl View {
                 self.rect(hit, SOFT, 7.)
             }
             let nh = (row - 20.).max(16.);
-            let nw = nh * 0.684;
+            let page = src.page(j);
+            let ratio = page.width as f32 / page.height as f32;
+            let nw = (nh * ratio).min(l - 64.);
+            let nh = nw / ratio;
             let rect = Box2(50., y + 8., nw, nh);
             self.rect(rect.expand(1.), if j == i { BLUE } else { LINE }, 1.);
             self.ops.push(Op::Pic(j, true, rect, rect));
@@ -303,8 +306,9 @@ impl View {
                 if k >= count {
                     break;
                 }
-                let ph = (ch - 33.).min((cw - 14.) / 0.684);
-                let pw = ph * 0.684;
+                let ratio = src.page(k).width as f32 / src.page(k).height as f32;
+                let ph = (ch - 33.).min((cw - 14.) / ratio);
+                let pw = ph * ratio;
                 let x = l + 10. + cw * (j % 4) as f32 + (cw - pw) * 0.5;
                 let y = 63. + ch * (j / 4) as f32;
                 let r = Box2(x, y, pw, ph);
