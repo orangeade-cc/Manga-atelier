@@ -179,11 +179,38 @@ impl Studio {
             .bg(surface)
             .gap(10)
             .children(|ui| {
-                let models = spec::MODELS.map(|(name, id)| (id.to_owned(), name));
+                let mut models = spec::MODELS
+                    .map(|(name, id)| (id.to_owned(), name.to_owned()))
+                    .to_vec();
+                for id in self.prefs.models.iter().chain(std::iter::once(&a.model)) {
+                    if !models.iter().any(|(k, _)| k == id) {
+                        models.push((id.clone(), id.clone()));
+                    }
+                }
                 ui.row().items_center().gap(10).w_fill().children(|ui| {
                     ui.text("生成模型").font_semibold();
                     ui.select(&mut a.model, &models).w_fill();
+                    if mini(
+                        ui,
+                        "刷新 NovelAI 模型",
+                        Icon::Redo,
+                        self.models_rx.is_some(),
+                    ) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.models_rx = Some(rx);
+                        self.models_status = "正在刷新…".into();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(
+                                manga_nai::runtime()
+                                    .and_then(|rt| rt.block_on(manga_nai::discover_models())),
+                            );
+                        });
+                        ui.request_repaint();
+                    }
                 });
+                if !self.models_status.is_empty() {
+                    ui.text(&self.models_status).muted();
+                }
                 let medium = a.model == spec::MODELS[1].1;
                 if medium {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {

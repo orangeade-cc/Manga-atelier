@@ -114,6 +114,65 @@ impl Studio {
                                         self.prefs.sidebar = Some(width.round());
                                         changed = true;
                                     }
+                                    ui.row().w_fill().items_center().children(|ui| {
+                                        ui.text("页栏缩略图").w_fill();
+                                        let mut rows = self.prefs.rows.unwrap_or(5);
+                                        if ui
+                                            .select(
+                                                &mut rows,
+                                                &[(3, "大"), (5, "标准"), (7, "小"), (9, "紧凑")],
+                                            )
+                                            .w(156)
+                                            .changed()
+                                        {
+                                            self.prefs.rows = Some(rows);
+                                            changed = true;
+                                        }
+                                    });
+                                });
+                                group(ui, |ui| {
+                                    ui.row().w_fill().items_center().children(|ui| {
+                                        ui.text("工作区布局").font_semibold().w_fill();
+                                        if ui.button("恢复默认").small().ghost().clicked() {
+                                            self.prefs.apply_layout(Default::default());
+                                            changed = true;
+                                        }
+                                    });
+                                    ui.row().w_fill().items_center().children(|ui| {
+                                        ui.text_input(&mut self.space_name)
+                                            .placeholder("布局名称")
+                                            .w_fill();
+                                        let name = self.space_name.trim();
+                                        if ui
+                                            .button(if self.prefs.spaces.contains_key(name) {
+                                                "更新布局"
+                                            } else {
+                                                "保存布局"
+                                            })
+                                            .disabled(name.is_empty())
+                                            .small()
+                                            .clicked()
+                                        {
+                                            self.prefs
+                                                .spaces
+                                                .insert(name.to_owned(), self.prefs.layout());
+                                            self.space_name.clear();
+                                            changed = true;
+                                        }
+                                    });
+                                    for (name, space) in self.prefs.spaces.clone() {
+                                        ui.row().w_fill().items_center().children(|ui| {
+                                            ui.text(&name).w_fill();
+                                            if ui.button("应用").small().clicked() {
+                                                self.prefs.apply_layout(space);
+                                                changed = true;
+                                            }
+                                            if mini(ui, "移除布局", Icon::Trash, false) {
+                                                self.prefs.spaces.remove(&name);
+                                                changed = true;
+                                            }
+                                        });
+                                    }
                                 });
                             }
                             2 => {

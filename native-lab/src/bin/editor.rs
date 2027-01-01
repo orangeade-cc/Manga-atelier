@@ -3,6 +3,7 @@ mod appearance;
 mod commands;
 mod context;
 mod controls;
+mod dock;
 mod float_bar;
 mod fonts;
 mod gallery;
@@ -54,6 +55,7 @@ struct Window {
     inline: Option<(String, String)>,
     context_target: Option<Action>,
     advanced_text: bool,
+    dock: dock::Dock,
     picking: bool,
 }
 fn rect(b: Box2) -> Rect {
@@ -88,6 +90,7 @@ impl Window {
             inline: None,
             context_target: None,
             advanced_text: false,
+            dock: Default::default(),
             picking: false,
         })
     }
@@ -128,17 +131,6 @@ impl Window {
                 Section::Queue => self.studio.queue_view(ed, ui),
                 Section::Batch => self.studio.batch(ed, ui),
                 Section::Main => {}
-                Section::Layers => {
-                    self.studio.library(ui, ed, &mut self.input);
-                    if self.studio.section == Section::Main {
-                        let mode = if ed.selected.is_some() {
-                            Mode::Edit
-                        } else {
-                            Mode::Frames
-                        };
-                        self.tools.switch(ed, mode);
-                    }
-                }
                 _ => self.studio.library(ui, ed, &mut self.input),
             }
             return;
@@ -484,6 +476,14 @@ impl App for Window {
                 WIDTH
             })
             .clamp(304., (w - 620.).clamp(304., 520.));
+        self.ed.view.rows = self.studio.prefs.rows.unwrap_or(5).clamp(3, 9);
+        self.ed.view.rail = self
+            .studio
+            .prefs
+            .rail
+            .unwrap_or(158.)
+            .clamp(108., (w - side - 400.).clamp(158., 300.));
+        self.ed.view.columns = self.studio.prefs.columns.unwrap_or(4).clamp(2, 6);
         let focused = ui.window_focused();
         let activate = focused && !self.focused;
         self.focused = focused;
@@ -529,7 +529,7 @@ impl App for Window {
             }
         }
         if !settings_open
-            && self.studio.section != Section::Batch
+            && !self.ed.view.overview
             && ui.input().command
             && ui.input().scroll != 0.
             && ui.pointer().is_some_and(|(x, _)| x < w - side)
@@ -737,19 +737,21 @@ impl App for Window {
                         .custom_area(0, Sizing::FILL, Sizing::FILL)
                         .opaque()
                         .response();
+                    if self.ed.view.overview
+                        && hit.hovered()
+                        && ui.input().scroll != 0.
+                        && !settings_open
+                    {
+                        self.ed
+                            .navigate(Action::Move(if ui.input().scroll > 0. { 1 } else { -1 }));
+                        return;
+                    }
                     if batch {
                         if hit.clicked()
                             && let Some((x, y)) = ui.pointer()
                             && let Some(Action::Goto(i)) = self.ed.view.action_at(x, y)
                         {
                             self.studio.toggle_page(self.ed.source.page(i));
-                        }
-                        if hit.hovered() && ui.input().scroll != 0. && !settings_open {
-                            self.ed.navigate(Action::Move(if ui.input().scroll > 0. {
-                                -1
-                            } else {
-                                1
-                            }));
                         }
                         return;
                     }
@@ -857,6 +859,9 @@ impl App for Window {
         self.palette(ui);
         if !ui.is_dialog_open("palette") {
             self.floating(ui);
+            if !settings_open {
+                self.docking(ui, side);
+            }
         }
         self.studio.preferences_dialog(ui, side);
         if save || self.ed.due() {
@@ -897,6 +902,9 @@ impl App for Window {
         self.ed.save()
     }
     fn paint(&mut self, _tag: u32, f: &mut Frame<'_>, r: Rect) {
+        if _tag == 81 {
+            return;
+        }
         if _tag == 73 {
             self.badge(f, r);
             return;
@@ -906,7 +914,7 @@ impl App for Window {
                 match op {
                     Op::Rect(b, c, k) => {
                         f.rounded(rect(*b), *k, Color::hex(*c));
-                        if b.0 == 158. && b.1 == 94. && !self.ed.view.overview {
+                        if b.0 == self.ed.view.rail && b.1 == 94. && !self.ed.view.overview {
                             let dot = Color::hex(if self.ed.view.dark {
                                 0x252c37
                             } else {
@@ -1516,6 +1524,75 @@ mod tests {
                 }
                 snap(&mut wide, name);
                 if !dark {
+                    app.dock.open = true;
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "layers.png");
+                    for (from, to) in [
+                        ((158., 350.), (205., 350.)),
+                        ((1042., 450.), (990., 450.)),
+                        ((840., 128.), (350., 240.)),
+                    ] {
+                        desk.input.pointer = Some(from);
+                        desk.frame(&mut wide, &mut app);
+                        desk.input.down = true;
+                        desk.input.pressed = true;
+                        desk.frame(&mut wide, &mut app);
+                        desk.input.pointer = Some(to);
+                        desk.frame(&mut wide, &mut app);
+                        desk.input.down = false;
+                        desk.input.released = true;
+                        desk.frame(&mut wide, &mut app);
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "moved.png");
+                    let top = app.ed.page().bubbles.last().unwrap().id.clone();
+                    desk.input.pointer = Some((305., 280.));
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.pointer = Some((300., 351.));
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.page().stack.iter().rev().nth(2), Some(&top));
+                    app.ed.undo(false);
+                    assert_eq!(app.ed.view.rail, 205.);
+                    assert_eq!(app.studio.prefs.sidebar, Some(450.));
+                    assert!(app.studio.prefs.layer_pos.is_some());
+                    app.dock.open = false;
+                    app.studio.prefs.rail = None;
+                    app.studio.prefs.sidebar = None;
+                    app.studio.prefs.columns = Some(5);
+                    app.ed.navigate(Action::Grid);
+                    for _ in 0..4 {
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    assert_eq!(app.ed.view.capacity(), 20);
+                    for start in [0, 20, 40, 20, 0] {
+                        app.ed.view.grid_start = start;
+                        let ready = |app: &Window| {
+                            (start..start + 20).all(|i| app.cache.get(i, true).is_some())
+                        };
+                        for _ in 0..220 {
+                            desk.frame(&mut wide, &mut app);
+                            if ready(&app) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(8));
+                        }
+                        assert!(ready(&app), "missing thumbnail in group {start}");
+                        desk.frame(&mut wide, &mut app);
+                    }
+                    snap(&mut wide, "overview.png");
+                    app.ed.navigate(Action::Grid);
+                    app.studio.prefs.columns = None;
+                    for _ in 0..3 {
+                        desk.frame(&mut wide, &mut app);
+                    }
                     let mut saved = app.ed.page().artist.clone().unwrap();
                     for (title, file) in [
                         ("雪国 · 朱红", "snow.png"),

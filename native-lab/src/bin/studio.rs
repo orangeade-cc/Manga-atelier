@@ -9,6 +9,9 @@ use std::{
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 pub struct Preferences {
+    pub rows: Option<usize>,
+    pub spaces: std::collections::BTreeMap<String, WorkspaceLayout>,
+    pub models: Vec<String>,
     pub gateways: Vec<String>,
     pub route: Option<String>,
     pub artists: Vec<Recipe>,
@@ -22,6 +25,9 @@ pub struct Preferences {
     pub reconnect: bool,
     pub translate: bool,
     pub online_tags: bool,
+    pub rail: Option<f32>,
+    pub columns: Option<usize>,
+    pub layer_pos: Option<(f32, f32)>,
     pub sidebar: Option<f32>,
     pub autosave: Option<u64>,
     pub favorites: Vec<String>,
@@ -30,6 +36,33 @@ pub struct Preferences {
     pub dark: bool,
     pub notes: bool,
     pub layouts: Vec<library::Template>,
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
+#[serde(default)]
+pub struct WorkspaceLayout {
+    sidebar: Option<f32>,
+    rail: Option<f32>,
+    rows: Option<usize>,
+    columns: Option<usize>,
+    layer_pos: Option<(f32, f32)>,
+}
+impl Preferences {
+    fn layout(&self) -> WorkspaceLayout {
+        WorkspaceLayout {
+            sidebar: self.sidebar,
+            rail: self.rail,
+            rows: self.rows,
+            columns: self.columns,
+            layer_pos: self.layer_pos,
+        }
+    }
+    fn apply_layout(&mut self, space: WorkspaceLayout) {
+        self.sidebar = space.sidebar;
+        self.rail = space.rail;
+        self.rows = space.rows;
+        self.columns = space.columns;
+        self.layer_pos = space.layer_pos;
+    }
 }
 fn settings_path() -> Option<PathBuf> {
     if cfg!(test) {
@@ -114,7 +147,6 @@ pub enum Section {
     Styles,
     Batch,
     Templates,
-    Layers,
 
     Fonts,
     Versions,
@@ -133,6 +165,7 @@ mod preferences_ui;
 mod queue_ui;
 pub struct Studio {
     pub options: usize,
+    space_name: String,
     new_gateway: bool,
     pub alias: String,
     pub cover_cache: library::Covers,
@@ -147,6 +180,8 @@ pub struct Studio {
     count: usize,
     queue: VecDeque<Job>,
     running: Option<Job>,
+    pub models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    pub models_status: String,
     rx: Option<Receiver<Reply>>,
     log: VecDeque<queue_ui::ResultRow>,
     queue_filter: usize,
@@ -170,6 +205,7 @@ impl Default for Studio {
         let prefs = Preferences::read();
         Self {
             options: 0,
+            space_name: String::new(),
             new_gateway: false,
             alias: prefs
                 .route
@@ -189,6 +225,8 @@ impl Default for Studio {
             count: 1,
             queue: VecDeque::new(),
             running: None,
+            models_rx: None,
+            models_status: String::new(),
             rx: None,
             log: VecDeque::new(),
             queue_filter: 0,
@@ -395,6 +433,24 @@ impl Studio {
         }
     }
     pub fn poll(&mut self, ed: &mut Editor, cache: &mut Stream, ui: &mut Ui<'_>) {
+        if let Some(rx) = &self.models_rx {
+            match rx.try_recv() {
+                Ok(Ok(ids)) => {
+                    self.models_rx = None;
+                    self.models_status = format!("已读取 {} 个上游模型", ids.len());
+                    self.prefs.models = ids;
+                    self.save_settings();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(100))
+                }
+                _ => {
+                    self.models_rx = None;
+                    self.models_status = "刷新失败，已保留本地模型".into();
+                }
+            }
+        }
+
         if self.reconnect {
             self.reconnect = false;
             if self.prefs.reconnect && !cfg!(test) && self.rx.is_none() {
@@ -693,6 +749,11 @@ impl Studio {
                 default_artist: self.prefs.default_artist.clone(),
                 default_style: self.prefs.default_style.clone(),
                 sidebar: self.prefs.sidebar,
+                rail: self.prefs.rail,
+                columns: self.prefs.columns,
+                rows: self.prefs.rows,
+                layer_pos: self.prefs.layer_pos,
+                spaces: self.prefs.spaces.clone(),
                 autosave: self.prefs.autosave,
                 favorites: self.prefs.favorites.clone(),
                 bindings: self.prefs.bindings.clone(),
@@ -709,6 +770,8 @@ impl Studio {
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Preferences>(&b).ok())
             {
+                self.prefs.apply_layout(v.layout());
+                self.prefs.spaces = v.spaces;
                 self.prefs.artists = v.artists;
                 self.prefs.covers = v.covers;
                 self.cover_cache = Default::default();
@@ -716,7 +779,7 @@ impl Studio {
                 self.prefs.roles = v.roles;
                 self.prefs.default_artist = v.default_artist;
                 self.prefs.default_style = v.default_style;
-                self.prefs.sidebar = v.sidebar;
+
                 self.prefs.autosave = v.autosave;
                 self.prefs.favorites = v.favorites;
                 self.prefs.bindings = v.bindings;

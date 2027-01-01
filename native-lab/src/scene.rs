@@ -30,6 +30,9 @@ pub struct View {
     pub pan: (f32, f32),
     pub dark: bool,
     pub overview: bool,
+    pub rows: usize,
+    pub rail: f32,
+    pub columns: usize,
     pub grid_start: usize,
     pub active: usize,
     pub dirty: Option<usize>,
@@ -98,6 +101,9 @@ impl Default for View {
             pan: (0., 0.),
             dark: false,
             overview: false,
+            rows: 5,
+            rail: 158.,
+            columns: 4,
             grid_start: 0,
             active: 0,
             dirty: None,
@@ -177,8 +183,8 @@ impl View {
                 if self.overview {
                     self.grid_start = self
                         .grid_start
-                        .saturating_add_signed(d * 12)
-                        .min(len.saturating_sub(12))
+                        .saturating_add_signed(d * self.capacity() as isize)
+                        .min((len - 1) / self.capacity() * self.capacity())
                 } else {
                     self.index = self.index.saturating_add_signed(d).min(len - 1);
                     self.active = 0
@@ -194,9 +200,12 @@ impl View {
             }
             Action::Grid => {
                 self.overview = !self.overview;
-                self.grid_start = self.index / 12 * 12
+                self.grid_start = self.index / self.capacity() * self.capacity()
             }
         }
+    }
+    pub fn capacity(&self) -> usize {
+        self.columns * (self.columns - 1).max(2)
     }
     pub fn action_at(&self, x: f32, y: f32) -> Option<Action> {
         self.hits
@@ -277,7 +286,7 @@ impl View {
         self.index = self.index.min(count - 1);
         let i = self.index;
         let p = src.page(i);
-        let l = 158.;
+        let l = self.rail;
         let right = w - 272.;
         let mid = right - l;
         self.rect(Box2(0., 0., w, h), WHITE, 0.);
@@ -319,9 +328,11 @@ impl View {
         } else {
             self.rect(Box2(0., top, l, h - top), BG, 0.);
         }
-        let row = ((h - 100.) / 5.).min(180.);
-        let start = i.saturating_sub(2).min(count.saturating_sub(5));
-        for j in start..(start + 5).min(count) {
+        let row = (h - 100.) / self.rows as f32;
+        let start = i
+            .saturating_sub(self.rows / 2)
+            .min(count.saturating_sub(self.rows));
+        for j in start..(start + self.rows).min(count) {
             let y = 94. + row * (j - start) as f32;
             let hit = Box2(8., y, l - 16., row - 4.);
             if j == i {
@@ -370,9 +381,9 @@ impl View {
         let canvas = Box2(l, top, mid, h - top);
         self.rect(canvas, 0xe7ebf1, 0.);
         if self.overview {
-            let cw = (mid - 20.) / 4.;
-            let ch = (h - top - 18.) / 3.;
-            for j in 0..12 {
+            let cw = (mid - 20.) / self.columns as f32;
+            let ch = (h - top - 18.) / (self.capacity() / self.columns) as f32;
+            for j in 0..self.capacity() {
                 let k = self.grid_start + j;
                 if k >= count {
                     break;
@@ -380,8 +391,8 @@ impl View {
                 let ratio = src.page(k).width as f32 / src.page(k).height as f32;
                 let ph = (ch - 33.).min((cw - 14.) / ratio);
                 let pw = ph * ratio;
-                let x = l + 10. + cw * (j % 4) as f32 + (cw - pw) * 0.5;
-                let y = top + 11. + ch * (j / 4) as f32;
+                let x = l + 10. + cw * (j % self.columns) as f32 + (cw - pw) * 0.5;
+                let y = top + 11. + ch * (j / self.columns) as f32;
                 let r = Box2(x, y, pw, ph);
                 self.rect(r.expand(2.), if k == i { BLUE } else { WHITE }, 1.);
                 self.ops.push(Op::Pic(k, true, r, r));
@@ -391,7 +402,15 @@ impl View {
                     y + ph + 5.,
                     12.,
                     INK,
-                    format!("{:02}   {}", k + 1, src.page(k).title),
+                    format!(
+                        "{:02}   {}",
+                        k + 1,
+                        src.page(k)
+                            .title
+                            .chars()
+                            .take(((cw - 36.) / 13.) as usize)
+                            .collect::<String>()
+                    ),
                 );
             }
         } else {

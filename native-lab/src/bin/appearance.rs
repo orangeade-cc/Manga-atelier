@@ -182,16 +182,41 @@ impl Window {
             .bg(bg)
             .children(|ui| {
                 let ed = &mut self.ed;
-                if self.picking {
-                    ui.heading("全书总览");
+                let i = ed.view.index;
+                let n = ed.source.book.pages.len();
+                if ed.view.overview {
+                    let first = ed.view.grid_start;
+                    let last = (first + ed.view.capacity()).min(n);
+                    if mini(ui, "上一组", Icon::ChevronLeft, first == 0) {
+                        ed.navigate(Action::Move(-1))
+                    }
+                    ui.text(format!("{} – {last}  /  {n}", first + 1))
+                        .font_semibold();
+                    if mini(ui, "下一组", Icon::ChevronRight, last == n) {
+                        ed.navigate(Action::Move(1))
+                    }
                     ui.text("").w_fill();
+                    for (step, icon, label) in [
+                        (1, Icon::Minus, "缩小缩略图"),
+                        (-1, Icon::Plus, "放大缩略图"),
+                    ] {
+                        let c = ed.view.columns.saturating_add_signed(step).clamp(2, 6);
+                        if mini(ui, label, icon, c == ed.view.columns) {
+                            ed.view.columns = c;
+                            ed.view.grid_start = first / ed.view.capacity() * ed.view.capacity();
+                            self.studio.prefs.columns = Some(c);
+                            self.studio.save_settings();
+                        }
+                    }
                     if tool(ui, "返回编辑", Icon::ChevronLeft) {
-                        self.studio.section = Section::Main;
+                        if self.picking {
+                            self.studio.section = Section::Main
+                        } else {
+                            ed.navigate(Action::Grid)
+                        }
                     }
                     return;
                 }
-                let i = ed.view.index;
-                let n = ed.source.book.pages.len();
                 if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {
                     ed.navigate(Action::Move(-1))
                 }
@@ -220,7 +245,7 @@ impl Window {
                     }
                 }
                 if tool(ui, "图层", Icon::Layers) {
-                    self.studio.section = Section::Layers
+                    self.dock.open = !self.dock.open
                 }
                 if mini(ui, "缩小", Icon::Minus, false) {
                     ed.navigate(Action::Zoom(0.85))

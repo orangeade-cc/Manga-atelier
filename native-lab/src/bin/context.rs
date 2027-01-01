@@ -148,7 +148,7 @@ impl Window {
                 }
             }
             if ui.menu_item("图层").icon(Icon::Layers).clicked() {
-                self.studio.section = Section::Layers
+                self.dock.open = !self.dock.open
             }
             if ui.menu_item("分镜模板").icon(Icon::Film).clicked() {
                 self.studio.section = Section::Templates

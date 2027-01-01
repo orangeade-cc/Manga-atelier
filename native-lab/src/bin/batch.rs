@@ -25,7 +25,7 @@ impl Studio {
     pub fn batch_marks(&self, ed: &Editor, f: &mut Frame<'_>, clip: Rect) {
         for op in &ed.view.ops {
             if let Op::Pic(i, true, b, _) = op
-                && b.0 >= 158.
+                && b.0 >= ed.view.rail
             {
                 let page = ed.source.page(*i);
                 let frames = targets(page);
@@ -60,7 +60,7 @@ impl Studio {
     pub fn batch(&mut self, ed: &mut Editor, ui: &mut Ui<'_>) {
         let n = ed.source.book.pages.len();
         let start = ed.view.grid_start.min(n - 1);
-        let end = (start + 12).min(n);
+        let end = (start + ed.view.capacity()).min(n);
         ui.heading("选页重绘");
         ui.row().w_fill().items_center().children(|ui| {
             if mini(ui, "上一组", Icon::ChevronLeft, start == 0) {

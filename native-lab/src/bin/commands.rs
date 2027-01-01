@@ -138,7 +138,7 @@ impl Window {
             "pen" => self.tools.switch(&mut self.ed, Mode::Draw),
             "mask" => self.tools.switch(&mut self.ed, Mode::Mask),
             "export" => self.tools.switch(&mut self.ed, Mode::Export),
-            "layer" => self.studio.section = Section::Layers,
+            "layer" => self.dock.open = !self.dock.open,
             "version" => self.studio.section = Section::Versions,
             "template" => self.studio.section = Section::Templates,
             "style" | "roles" | "roll" | "batch" | "replace" => {

@@ -159,7 +159,7 @@ impl Window {
                         }
                         ui.text("").w_fill();
                         if mini(ui, "图层", Icon::Layers, false) {
-                            self.studio.section = Section::Layers
+                            self.dock.open = !self.dock.open
                         }
                         if mini(ui, "创建副本", Icon::Files, false) {
                             self.ed.duplicate();

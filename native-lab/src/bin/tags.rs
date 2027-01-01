@@ -11,6 +11,7 @@ struct Matches {
 }
 #[derive(Default)]
 pub struct Hints {
+    caret: usize,
     text: String,
     focused: bool,
     online: (bool, bool),
@@ -25,8 +26,18 @@ impl Hints {
         text: &mut String,
         prefs: &studio::Preferences,
         model: &str,
-        focused: bool,
+        field: &cpui::Response,
     ) {
+        let focused = field.focused();
+        if focused
+            && let Some(sel) = ui.text_selection(field)
+            && self.caret != sel.caret
+        {
+            self.caret = sel.caret;
+            self.at = Some(Instant::now());
+            self.result.suggestions.clear();
+        }
+        let (range, query) = completion(text, self.caret);
         let online = prefs.translate;
         let settings = (online, prefs.online_tags);
         if focused && !self.focused {
@@ -39,7 +50,7 @@ impl Hints {
             self.result = Matches::default();
         }
         let show_suggestions = focused || self.focused;
-        self.focused = focused;
+        self.focused = focused || (self.focused && ui.input().down);
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(result) => {
@@ -60,12 +71,6 @@ impl Hints {
             let terms: Vec<_> = groups(text)
                 .map(|(_, t)| weight(t).0.to_lowercase())
                 .collect();
-            let query = text
-                .rsplit([',', '，', '\n'])
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
             self.at = None;
             let remote = focused && prefs.online_tags && query.chars().count() >= 2;
             let route = prefs.route.clone();
@@ -184,17 +189,50 @@ impl Hints {
         }
         for s in &self.result.suggestions {
             if ui.button(s).w_fill().small().clicked() {
-                text.truncate(
-                    text.rfind([',', '，', '\n'])
-                        .map_or(0, |n| n + text[n..].chars().next().unwrap().len_utf8()),
-                );
-                if !text.is_empty() {
-                    text.push(' ')
-                }
-                text.push_str(s);
-                text.push_str(", ");
+                let value = if range.end == text.len() {
+                    format!("{s}, ")
+                } else {
+                    s.clone()
+                };
+                ui.replace_text(field, range.clone(), &value);
+                self.result.suggestions.clear();
+                break;
             }
         }
+    }
+}
+
+fn completion(text: &str, caret: usize) -> (std::ops::Range<usize>, String) {
+    let caret = text.floor_char_boundary(caret.min(text.len()));
+    let delim = [',', '，', '\n', '{', '}', '[', ']', ':'];
+    let prefix = text[..caret]
+        .rsplit(delim)
+        .next()
+        .unwrap_or_default()
+        .trim_start();
+    let suffix = text[caret..]
+        .split(delim)
+        .next()
+        .unwrap_or_default()
+        .trim_end();
+    (
+        caret - prefix.len()..caret + suffix.len(),
+        prefix.trim_end().to_lowercase(),
+    )
+}
+
+#[test]
+fn completion_preserves_neighbors() {
+    for (text, expected) in [
+        ("雪， red scarf, coffee", "雪， red coat, coffee"),
+        ("1.2::red scarf::, {tea}", "1.2::red coat::, {tea}"),
+        ("[red scarf]\n雨", "[red coat]\n雨"),
+    ] {
+        let (range, q) = completion(text, text.find("red").unwrap() + 3);
+        assert_eq!(q, "red");
+        let mut out = text.to_owned();
+        out.replace_range(range, "red coat");
+        assert_eq!(out, expected);
     }
 }
 

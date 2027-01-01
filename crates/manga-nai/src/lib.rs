@@ -1,3 +1,5 @@
+mod models;
+pub use models::discover_models;
 pub mod tags;
 pub type Response<T> = Result<T, String>;
 use reqwest::{Client, Url, redirect::Policy};
