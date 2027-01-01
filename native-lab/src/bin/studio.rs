@@ -18,6 +18,7 @@ pub struct Preferences {
     pub covers: std::collections::BTreeMap<String, String>,
     pub roles: Vec<Recipe>,
     pub recent: Vec<PathBuf>,
+    pub last_page: std::collections::BTreeMap<PathBuf, String>,
     pub folders: Vec<PathBuf>,
     pub default_artist: Option<String>,
     pub default_style: Option<manga_core::Lettering>,
@@ -186,6 +187,7 @@ pub struct Studio {
     pub alias: String,
     pub cover_cache: library::Covers,
     pub artist_query: String,
+    pub style_negative: bool,
     pub artist_cursor: Option<usize>,
     pub prompt_rect: Option<Rect>,
     pub prompt_pin: bool,
@@ -207,6 +209,10 @@ pub struct Studio {
     queue_filter: usize,
     confirm: Vec<Job>,
     chosen: HashSet<(String, String)>,
+    pub batch_query: String,
+    pub batch_typing: bool,
+    pub batch_selection: bool,
+    pub batch_hover: Option<(usize, usize)>,
     started: Instant,
     reconnect: bool,
     paused: HashSet<(String, String)>,
@@ -217,7 +223,7 @@ pub struct Studio {
     pub layout_count: usize,
     pub layout_name: String,
     pub role: usize,
-    pub hints: [tags::Hints; 8],
+    pub hints: [tags::Hints; 10],
     pub restore: Option<i64>,
 }
 impl Default for Studio {
@@ -236,6 +242,7 @@ impl Default for Studio {
                 .unwrap_or_default(),
             cover_cache: Default::default(),
             artist_query: String::new(),
+            style_negative: false,
             artist_cursor: None,
             prompt_rect: None,
             prompt_pin: false,
@@ -257,6 +264,10 @@ impl Default for Studio {
             queue_filter: 0,
             confirm: vec![],
             chosen: HashSet::new(),
+            batch_query: String::new(),
+            batch_typing: false,
+            batch_selection: false,
+            batch_hover: None,
             started: Instant::now(),
             reconnect: true,
             paused: HashSet::new(),
@@ -683,8 +694,26 @@ impl Studio {
                 .as_ref()
                 .and_then(|a| a.params.as_ref())
                 .map_or("V5 High", |a| library::model_name(&a.model));
-            if ui.button(current).small().ghost().clicked() {
-                self.section = Section::Styles
+            let page = ed.page();
+            let spec = ed.panel().and_then(|f| spec::preview(page, f).ok());
+            let wide = ui.window_size().0 >= 1300. && self.prefs.sidebar.unwrap_or(398.) >= 380.;
+            let label = match &spec {
+                Some(g) if wide => format!("{current}   {}×{}", g.width, g.height),
+                _ => current.to_owned(),
+            };
+            let spec_button = ui.button(label).small().ghost().response();
+            if let Some(g) = spec {
+                let name = page.artist.as_ref().map_or("默认画风", |r| r.name.as_str());
+                ui.tooltip(
+                    &spec_button,
+                    format!(
+                        "{name}  ·  {current}\n{} × {}  ·  {} 步  ·  CFG {:.1}",
+                        g.width, g.height, g.steps, g.scale
+                    ),
+                );
+            }
+            if spec_button.clicked() {
+                self.section = Section::Styles;
             }
             ui.text("").w_fill();
             ui.segmented(&mut self.count).small().children(|g| {

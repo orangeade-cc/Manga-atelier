@@ -208,22 +208,88 @@ impl Studio {
         }
         let mut a = r.params.clone().unwrap_or_else(spec::defaults);
         let prev = a.clone();
+        let surface = ui.theme().surface;
         ui.key((&ed.page().id, "artist"), |ui| {
-            *input |= ui
-                .text_input(&mut r.name)
-                .placeholder("画师串名称")
+            ui.column()
                 .w_fill()
-                .response()
-                .focused();
-            field(ui, &mut r.prompt, "画师串正词", input, 112);
-            if r.params
-                .as_ref()
-                .is_some_and(|params| params.model == spec::MODELS[1].1)
-            {
-                ui.text("负词 · V5 Medium 固定预设").muted();
-            } else {
-                field(ui, &mut r.negative, "画师串负词", input, 68);
-            }
+                .p(10)
+                .gap(6)
+                .bg(surface)
+                .rounded_lg()
+                .children(|ui| {
+                    ui.row().items_center().w_fill().gap(6).children(|ui| {
+                        ui.text("名称").muted();
+                        *input |= ui
+                            .text_input(&mut r.name)
+                            .placeholder("画师串名称")
+                            .w_fill()
+                            .small()
+                            .response()
+                            .focused();
+                    });
+                    ui.row().items_center().w_fill().gap(5).children(|ui| {
+                        ui.text("画师串正词").font_semibold().w_fill();
+                        ui.copy_button(&r.prompt);
+                        if mini(ui, "清空画师串正词", Icon::Trash, r.prompt.is_empty()) {
+                            r.prompt.clear();
+                        }
+                    });
+                    controls::words(
+                        ui,
+                        self,
+                        input,
+                        &mut r.prompt,
+                        &a.model,
+                        "artist-pos",
+                        8,
+                        86,
+                    );
+                    if a.model == spec::MODELS[1].1 {
+                        ui.text("负词 · V5 Medium 固定预设").muted();
+                    } else {
+                        ui.row().w_fill().items_center().gap(4).children(|ui| {
+                            if ui
+                                .button("画师串负词")
+                                .small()
+                                .ghost()
+                                .icon(if self.style_negative {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                })
+                                .clicked()
+                            {
+                                self.style_negative = !self.style_negative;
+                            }
+                            ui.text("").w_fill();
+                            if self.style_negative {
+                                ui.copy_button(&r.negative);
+                                if mini(ui, "清空画师串负词", Icon::Trash, r.negative.is_empty())
+                                {
+                                    r.negative.clear();
+                                }
+                            } else if !r.negative.trim().is_empty() {
+                                let r0 = ui.button("已填").ghost().small().response();
+                                ui.tooltip(&r0, &r.negative);
+                                if r0.clicked() {
+                                    self.style_negative = true;
+                                }
+                            }
+                        });
+                        if self.style_negative {
+                            controls::words(
+                                ui,
+                                self,
+                                input,
+                                &mut r.negative,
+                                &a.model,
+                                "artist-neg",
+                                9,
+                                58,
+                            );
+                        }
+                    }
+                });
         });
         let surface = ui.theme().surface;
         ui.column()
@@ -285,7 +351,13 @@ impl Studio {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text("步数").w(46);
                         ui.slider(&mut a.steps, 1..=50).w_fill();
-                        ui.text(a.steps).w(32);
+                        *input |= ui
+                            .number_input(&mut a.steps, 1..=50)
+                            .small()
+                            .no_steppers()
+                            .w(54)
+                            .response()
+                            .focused();
                     });
                 }
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -293,7 +365,13 @@ impl Studio {
                     if ui.slider(&mut a.scale, 1.0..=10.0).w_fill().changed() {
                         a.scale = (a.scale * 10.).round() / 10.;
                     }
-                    ui.text(format!("{:.1}", a.scale)).w(32);
+                    *input |= ui
+                        .number_input(&mut a.scale, 1.0..=10.0)
+                        .small()
+                        .no_steppers()
+                        .w(54)
+                        .response()
+                        .focused();
                 });
                 if ui
                     .button("高级参数")

@@ -791,7 +791,12 @@ impl App for Window {
         let save = ui.shortcut_pressed(Shortcut::command('s'));
         let editing = self.inline.is_some();
         self.type_events(ui);
-        if !settings_open && !editing && self.dock.jump.is_none() && ui.key_pressed(Key::Escape) {
+        if !settings_open
+            && !editing
+            && self.dock.jump.is_none()
+            && !self.studio.hints.iter().any(tags::Hints::suggesting)
+            && ui.key_pressed(Key::Escape)
+        {
             self.studio.section = Section::Main;
             self.ed.selected = None;
             self.input = false;
@@ -817,7 +822,7 @@ impl App for Window {
             ui.request_repaint()
         }
 
-        if self.studio.section == Section::Batch && !settings_open {
+        if self.studio.section == Section::Batch && !settings_open && !self.studio.batch_typing {
             if ui.key_pressed(Key::PageDown)
                 || ui.key_pressed(Key::Right)
                 || ui.key_pressed(Key::Down)
@@ -827,7 +832,12 @@ impl App for Window {
             if ui.key_pressed(Key::PageUp) || ui.key_pressed(Key::Left) || ui.key_pressed(Key::Up) {
                 self.ed.navigate(Action::Move(-1));
             }
-        } else if !settings_open && !self.input && self.dock.jump.is_none() && !editing {
+        } else if !settings_open
+            && self.studio.section != Section::Batch
+            && !self.input
+            && self.dock.jump.is_none()
+            && !editing
+        {
             self.bound_action(ui);
             if ui.shortcut_pressed(Shortcut::command('c').shift()) {
                 self.copy_picture(ui);
@@ -960,6 +970,12 @@ impl App for Window {
         if self.picking && !batch && self.ed.view.overview {
             self.ed.navigate(Action::Grid)
         }
+        if !batch && self.picking {
+            self.studio.batch_query.clear();
+            self.studio.batch_typing = false;
+            self.studio.batch_selection = false;
+            self.studio.batch_hover = None;
+        }
         self.picking = batch;
         let epoch = self.ed.generation;
         ui.column().fill().gap(0).children(|ui| {
@@ -1089,6 +1105,16 @@ impl App for Window {
                 let surface = ui.theme().surface;
                 ui.column().w(side).h_fill().gap(0).bg(bg).children(|ui| {
                     self.switcher(ui, side);
+                    if self.studio.section == Section::Batch {
+                        ui.column()
+                            .w_fill()
+                            .p(10)
+                            .gap(7)
+                            .bg(surface)
+                            .children(|ui| {
+                                self.studio.batch_header(&mut self.ed, ui);
+                            });
+                    }
                     let section = self.studio.section as usize;
                     ui.key(
                         (
@@ -1531,7 +1557,7 @@ impl App for Window {
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 15")
+    let options = Options::new("Manga Atelier  /  CPUI · 16")
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1660,6 +1686,7 @@ mod tests {
         ctx0.frame(&mut screen0, &mut home);
         ctx0.frame(&mut screen0, &mut home);
         snap(&mut screen0, "shelf.png");
+        home.test_resume(dir);
         let new = shelf::create(dir, "新书", None).unwrap();
         let mut empty = Editor::open(&new).unwrap();
         assert_eq!(empty.page().title, "封面");
@@ -2115,6 +2142,12 @@ mod tests {
                 for _ in 0..4 {
                     desk.frame(&mut wide, &mut app);
                 }
+                // Wait for the local dictionary before capturing the bilingual inspector.
+                std::thread::sleep(Duration::from_millis(155));
+                for _ in 0..5 {
+                    desk.frame(&mut wide, &mut app);
+                    std::thread::sleep(Duration::from_millis(15));
+                }
                 snap(&mut wide, name);
                 if !dark {
                     app.dock.open = true;
@@ -2406,6 +2439,7 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     assert!(app.ed.view.overview);
+                    app.studio.check_batch_search(&app.ed);
                     snap(&mut wide, "batch.png");
                     app.studio.toggle_page(app.ed.page());
                     app.studio.preview_queue(&app.ed);
@@ -2554,6 +2588,24 @@ mod tests {
             ctx.frame(&mut screen, &mut app);
         }
         assert!(!app.studio.prompt_pin && app.input, "pin returns to prompt");
+        let original = app.ed.panel().unwrap().prompt.clone();
+        app.studio.hints[1].test_options();
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut screen, &mut app);
+        ctx.frame(&mut screen, &mut app);
+        snap(&mut screen, "completion.png");
+        ctx.input.push_key(Key::Enter);
+        for _ in 0..3 {
+            ctx.frame(&mut screen, &mut app);
+        }
+        assert!(
+            app.ed.panel().unwrap().prompt.contains("station clock"),
+            "keyboard completion"
+        );
+        assert!(!app.overview.open);
+        app.ed.panel_prompt(false, original);
+        app.field_epoch += 1;
+        ctx.frame(&mut screen, &mut app);
         let f = app.ed.panel().unwrap();
         let mut g = spec::preview(app.ed.page(), f).unwrap();
         g.seed = 280014;

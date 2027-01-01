@@ -333,7 +333,11 @@ impl Window {
             .items_center()
             .bg(bg)
             .children(|ui| {
-                if self.studio.section != Section::Main && self.studio.section != Section::Styles {
+                if self.studio.section == Section::Batch {
+                    ui.heading("选页重绘");
+                } else if self.studio.section != Section::Main
+                    && self.studio.section != Section::Styles
+                {
                     if tool(ui, "返回编辑", Icon::ChevronLeft) {
                         self.studio.section = Section::Main
                     }

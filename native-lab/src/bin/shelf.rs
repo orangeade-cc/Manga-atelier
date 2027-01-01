@@ -4,6 +4,9 @@ use reader_view::Reader;
 struct Cover {
     title: String,
     count: usize,
+    resume: usize,
+    chapter: String,
+    previews: Vec<(String, String, cpui::Bitmap)>,
     image: Option<cpui::Bitmap>,
 }
 #[derive(Default)]
@@ -71,12 +74,23 @@ impl Shelf {
         match Window::new(&path) {
             Ok(mut win) => {
                 win.tools.mode = super::Mode::Frames;
-                if path != self.example {
+                if let Some(i) = self
+                    .prefs
+                    .last_page
+                    .get(&path)
+                    .and_then(|id| win.ed.source.book.pages.iter().position(|p| &p.id == id))
+                {
+                    win.ed.navigate(Action::Goto(i));
+                } else if path != self.example {
                     win.ed.navigate(Action::Goto(0))
                 }
                 self.prefs.recent.retain(|p| p != &path);
                 self.prefs.recent.insert(0, path);
                 self.prefs.recent.truncate(40);
+                self.prefs
+                    .last_page
+                    .retain(|dir, _| self.prefs.recent.contains(dir));
+                win.studio.prefs.last_page.clone_from(&self.prefs.last_page);
                 if let Err(e) = self.prefs.persist() {
                     win.ed.error = e
                 }
@@ -88,7 +102,12 @@ impl Shelf {
             Err(e) => self.error = e,
         }
     }
-    fn cover(path: &Path) -> Cover {
+    fn remember(win: &mut Window) {
+        let id = win.ed.page().id.clone();
+        win.studio.prefs.last_page.insert(win.ed.root.clone(), id);
+        win.studio.save_settings();
+    }
+    fn cover(path: &Path, last: Option<&String>, featured: bool, example: bool) -> Cover {
         let mut cover = Cover {
             title: path
                 .file_name()
@@ -96,22 +115,56 @@ impl Shelf {
                 .to_string_lossy()
                 .into_owned(),
             count: 0,
+            resume: 0,
+            chapter: String::new(),
+            previews: vec![],
             image: None,
         };
         if let Ok(src) = atelier_native_lab::Source::open_stream(path) {
-            let p = src.page(0);
             cover.title = src.book.title.clone();
             cover.count = src.book.pages.len();
-            if let Some(f) = p
-                .full
+            cover.resume = src
+                .book
+                .pages
                 .iter()
-                .filter(|_| p.whole)
-                .chain(p.panels.iter())
-                .find(|f| f.image.is_some())
-                && let Some(raw) =
-                    atelier_native_lab::thumbnail(path, f.image.as_ref().unwrap(), f.crop)
-            {
-                cover.image = cpui::Bitmap::from_rgba(raw.width(), raw.height(), raw.into_raw());
+                .position(|p| Some(&p.id) == last)
+                .unwrap_or(usize::from(example && cover.count > 1));
+
+            cover.chapter = src.page(cover.resume).title.clone();
+            let preview = |index| {
+                let p = src.page(index);
+                let scale = (300. / p.width as f32).min(420. / p.height as f32);
+                let pix = src.draft_preview(
+                    p,
+                    (p.width as f32 * scale).round().max(1.) as u32,
+                    (p.height as f32 * scale).round().max(1.) as u32,
+                )?;
+                cpui::Bitmap::from_rgba(pix.width(), pix.height(), pix.take())
+            };
+            cover.image = if featured {
+                preview(0)
+            } else {
+                let p = src.page(0);
+                p.full
+                    .iter()
+                    .filter(|_| p.whole)
+                    .chain(p.panels.iter())
+                    .find_map(|f| atelier_native_lab::thumbnail(path, f.image.as_ref()?, f.crop))
+                    .and_then(|img| {
+                        cpui::Bitmap::from_rgba(img.width(), img.height(), img.into_raw())
+                    })
+            };
+            if featured {
+                let first = (cover.resume + 1).min(cover.count.saturating_sub(4)).max(1);
+                for i in first..(first + 4).min(cover.count) {
+                    if let Some(bitmap) = preview(i) {
+                        cover.previews.push((
+                            src.page(i).id.clone(),
+                            format!("P{:02}   {}", i + 1, src.page(i).title),
+                            bitmap,
+                        ));
+                    }
+                }
             }
         }
         cover
@@ -121,15 +174,18 @@ impl Shelf {
         let rail = ui.theme().muted;
         let cols = ((ui.window_size().0 - 264.) / 174.).floor().max(1.) as usize;
         let mut next = None;
+        let mut target = None;
         ui.row().fill().gap(0).children(|ui| {
             ui.column()
                 .w(210)
                 .h_fill()
-                .gap(12)
-                .p(20)
+                .gap(7)
+                .p(16)
                 .bg(rail)
                 .children(|ui| {
-                    ui.heading("Manga Atelier");
+                    ui.row().items_center().h(46).gap(9).children(|ui| {
+                        ui.text("Manga Atelier").font_semibold().text_size(18);
+                    });
                     for (i, title) in ["工程书架", "本地图片", "收藏画风"].iter().enumerate()
                     {
                         let b = ui
@@ -158,6 +214,7 @@ impl Shelf {
                         self.gallery.personal();
                         ui.request_repaint()
                     }
+                    ui.column().h_fill().children(|_| {});
                     if ui
                         .button("打开工程…")
                         .icon(Icon::FolderOpen)
@@ -173,7 +230,7 @@ impl Shelf {
                     if ui
                         .button("新建工程")
                         .icon(Icon::Plus)
-                        .outline()
+                        .primary()
                         .w_fill()
                         .clicked()
                     {
@@ -259,7 +316,7 @@ impl Shelf {
                     return;
                 }
                 ui.row().w_fill().items_center().gap(16).children(|ui| {
-                    ui.heading("工程书架");
+                    ui.heading("工程书架").w_fill();
                     ui.text_input(&mut self.filter)
                         .placeholder("搜索作品")
                         .w(260);
@@ -297,28 +354,129 @@ impl Shelf {
                 if self.example.join("project.manga").is_file() && !dirs.contains(&self.example) {
                     dirs.push(self.example.clone())
                 }
+                let q = self.filter.trim().to_lowercase();
+                for (i, path) in dirs.iter().enumerate() {
+                    self.covers.entry(path.clone()).or_insert_with(|| {
+                        Self::cover(
+                            path,
+                            self.prefs.last_page.get(path),
+                            i == 0,
+                            path == &self.example,
+                        )
+                    });
+                }
+                dirs.retain(|p| self.covers[p].title.to_lowercase().contains(&q));
+                if dirs.is_empty() {
+                    ui.text("没有匹配的工程").muted();
+                }
+                let surface = ui.theme().surface;
+                if q.is_empty()
+                    && !self.create
+                    && let Some(path) = dirs.first()
+                    && self.covers[path].count > 0
+                {
+                    let c = &self.covers[path];
+                    let room = ui.window_size().0;
+                    ui.row()
+                        .w_fill()
+                        .gap(24)
+                        .p(19)
+                        .bg(surface)
+                        .rounded_lg()
+                        .items_center()
+                        .children(|ui| {
+                            if let Some(img) = &c.image
+                                && book_image(ui, img, 156., 216., &c.title)
+                            {
+                                next = Some(path.clone());
+                            }
+                            ui.column().w_fill().gap(12).children(|ui| {
+                                ui.text(if self.prefs.last_page.contains_key(path) {
+                                    "继续编辑"
+                                } else {
+                                    "最近打开"
+                                })
+                                .muted()
+                                .text_size(12);
+                                ui.text(&c.title).font_semibold().text_size(20);
+                                ui.text(format!(
+                                    "P{:02} / {}    {}",
+                                    c.resume + 1,
+                                    c.count,
+                                    c.chapter
+                                ))
+                                .muted();
+                                ui.row().gap(8).children(|ui| {
+                                    if ui
+                                        .button("进入工程")
+                                        .icon(Icon::PenTool)
+                                        .primary()
+                                        .clicked()
+                                    {
+                                        next = Some(path.clone());
+                                    }
+                                    if ui.button("总览").icon(Icon::Files).outline().clicked() {
+                                        next = Some(path.clone());
+                                        target = Some(String::new());
+                                    }
+                                });
+                            });
+                            if !c.previews.is_empty() {
+                                ui.row().gap(10).children(|ui| {
+                                    let n = if room >= 1300. {
+                                        4
+                                    } else if room >= 1150. {
+                                        3
+                                    } else {
+                                        2
+                                    };
+                                    for (id, title, img) in c.previews.iter().take(n) {
+                                        ui.column().gap(7).w(99).children(|ui| {
+                                            if book_image(ui, img, 99., 145., title) {
+                                                target = Some(id.clone());
+                                                next = Some(path.clone());
+                                            }
+                                            ui.text(title.chars().take(10).collect::<String>())
+                                                .muted()
+                                                .text_size(12);
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                    dirs.remove(0);
+                }
+                if !dirs.is_empty() {
+                    ui.text(format!(
+                        "{}   ·   {}",
+                        if q.is_empty() {
+                            "其他工程"
+                        } else {
+                            "搜索结果"
+                        },
+                        dirs.len()
+                    ))
+                    .font_semibold();
+                }
                 for group in dirs.chunks(cols) {
                     ui.row().w_fill().gap(20).children(|ui| {
                         for path in group {
-                            let c = self
-                                .covers
-                                .entry(path.clone())
-                                .or_insert_with(|| Self::cover(path));
-                            if !c.title.contains(&self.filter) {
-                                continue;
-                            }
-                            ui.column().w(150).gap(6).children(|ui| {
-                                if let Some(img) = &c.image {
-                                    if ui.image(img).size(150, 210).response().clicked() {
-                                        next = Some(path.clone())
-                                    }
-                                } else if ui.button("打开").w(150).clicked() {
-                                    next = Some(path.clone())
+                            let c = &self.covers[path];
+                            ui.column().w(150).gap(5).children(|ui| {
+                                if let Some(img) = &c.image
+                                    && book_image(ui, img, 150., 210., &c.title)
+                                {
+                                    next = Some(path.clone());
                                 }
-                                if ui.button(&c.title).w_fill().clicked() {
-                                    next = Some(path.clone())
+                                if ui.button(&c.title).ghost().w_fill().clicked() {
+                                    next = Some(path.clone());
                                 }
-                                ui.text(format!("{} 页", c.count)).muted();
+                                ui.text(if c.count > 0 {
+                                    format!("P{:02} / {}", c.resume + 1, c.count)
+                                } else {
+                                    "无法读取".into()
+                                })
+                                .muted();
                             });
                         }
                     });
@@ -327,9 +485,37 @@ impl Shelf {
         });
         if let Some(path) = next {
             self.open(path);
+            if let (Some(id), Some(win)) = (target, &mut self.window) {
+                if id.is_empty() {
+                    win.show_overview()
+                } else if let Some(i) = win.ed.source.book.pages.iter().position(|p| p.id == id) {
+                    win.ed.navigate(Action::Goto(i));
+                }
+            }
             ui.request_repaint()
         }
     }
+}
+fn book_image(ui: &mut Ui<'_>, img: &cpui::Bitmap, w: f32, h: f32, title: &str) -> bool {
+    let (iw, ih) = img.size();
+    let k = ((w - 4.) / iw as f32).min((h - 4.) / ih as f32);
+    let edge = ui.theme().border;
+    let (_, r) = ui
+        .column()
+        .w(w)
+        .h(h)
+        .items_center()
+        .justify_center()
+        .bg(edge)
+        .rounded_sm()
+        .children_with_response(|ui| {
+            ui.image(img).size(iw as f32 * k, ih as f32 * k);
+        });
+    ui.tooltip(&r, title);
+    if r.hovered() {
+        ui.set_cursor(cpui::CursorIcon::Pointer);
+    }
+    r.clicked()
 }
 impl App for Shelf {
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -355,6 +541,7 @@ impl App for Shelf {
             if win.bookcase {
                 win.bookcase = false;
                 if !win.studio.busy() && !win.tools.busy() && win.ed.save() {
+                    Self::remember(win);
                     self.prefs = studio::Preferences::read();
                     self.covers.clear();
                     self.art_covers = Default::default();
@@ -385,8 +572,30 @@ impl App for Shelf {
         {
             return false;
         }
-        self.window
-            .as_mut()
-            .is_none_or(|win| win.close_requested(w))
+        self.window.as_mut().is_none_or(|win| {
+            let ok = win.close_requested(w);
+            if ok {
+                Self::remember(win);
+            }
+            ok
+        })
+    }
+}
+
+#[cfg(test)]
+impl Shelf {
+    pub(super) fn test_resume(&mut self, dir: &Path) {
+        let id = atelier_native_lab::Source::open_stream(dir)
+            .unwrap()
+            .page(27)
+            .id
+            .clone();
+        self.prefs.last_page.insert(dir.to_owned(), id.clone());
+        let cover = Self::cover(dir, Some(&id), true, false);
+        assert_eq!(cover.resume, 27);
+        assert!(cover.image.is_some() && cover.previews.len() == 4);
+        self.open(dir.to_owned());
+        assert_eq!(self.window.as_ref().unwrap().ed.page().id, id);
+        self.window = None;
     }
 }

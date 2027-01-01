@@ -553,7 +553,7 @@ impl Studio {
                     .map(|a| (a.clone(), self.prefs.aliases.get(a).unwrap_or(a).clone())),
             );
             ui.row().w_fill().items_center().gap(10).children(|ui| {
-                ui.text("已存渠道");
+                ui.text("已存渠道").w(72);
                 if ui
                     .select(&mut pick, &routes)
                     .placeholder("自定义网关")
@@ -573,20 +573,24 @@ impl Studio {
                     ui.clear_focus();
                 }
             });
-            if ui
-                .text_input(&mut self.url)
-                .placeholder(if self.new_gateway {
-                    "新网关的 HTTPS 地址"
-                } else {
-                    "HTTPS 网关地址 · 留空为官方"
-                })
-                .w_fill()
-                .changed()
-            {
-                self.secret.clear()
-            }
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.text("网关地址").w(72);
+                if ui
+                    .text_input(&mut self.url)
+                    .placeholder(if self.new_gateway {
+                        "https://"
+                    } else {
+                        "留空使用 NovelAI 官方"
+                    })
+                    .w_fill()
+                    .changed()
+                {
+                    self.secret.clear()
+                }
+            });
             if self.new_gateway || !self.url.is_empty() {
                 ui.row().gap(6).items_center().w_fill().children(|ui| {
+                    ui.text("显示名称").w(76);
                     ui.text_input(&mut self.alias)
                         .placeholder("渠道名称")
                         .w_fill();
@@ -601,10 +605,17 @@ impl Studio {
                     }
                 });
             }
-            ui.text_input(&mut self.secret)
-                .password()
-                .placeholder("API Key · 留空沿用此渠道的已存凭据")
-                .w_fill();
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                ui.text("API Key").w(72);
+                ui.text_input(&mut self.secret)
+                    .password()
+                    .placeholder(if self.new_gateway {
+                        "输入此渠道的密钥"
+                    } else {
+                        "留空沿用此渠道的已存凭据"
+                    })
+                    .w_fill();
+            });
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 if ui
                     .button("连接并查询额度")

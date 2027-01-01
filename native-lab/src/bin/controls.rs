@@ -66,6 +66,7 @@ pub(super) struct Tools {
     framing: bool,
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
+    navigator: Option<FrameStrip>,
     seek: Option<usize>,
     pick_drag: Option<(f32, f32)>,
     at_end: bool,
@@ -114,6 +115,7 @@ impl Default for Tools {
             framing: false,
             image_drag: None,
             thumbs: Default::default(),
+            navigator: None,
             seek: None,
             pick_drag: None,
             at_end: false,
@@ -145,8 +147,51 @@ impl Default for Tools {
         }
     }
 }
+struct FrameStrip {
+    page: String,
+    generation: u64,
+    icons: Vec<Option<cpui::Bitmap>>,
+}
+
+impl FrameStrip {
+    // Sample the existing thumbnail. The inspector never opens another source image.
+    fn new(ed: &Editor, image: &atelier_native_lab::Preview) -> Self {
+        let (w, h) = (image.width() as f64, image.height() as f64);
+        let icons = ed
+            .page()
+            .panels
+            .iter()
+            .take(6)
+            .map(|p| {
+                let [x, y, width, height] = p.rect;
+                let side = (width * w).min(height * h);
+                if side < 2. {
+                    return None;
+                }
+                let left = w * (x + width / 2.) - side / 2.;
+                let top = h * (y + height / 2.) - side / 2.;
+                let mut pixels = Vec::with_capacity(48 * 48 * 4);
+                for row in 0..48 {
+                    for col in 0..48 {
+                        let u = (left + side * (col as f64 + 0.5) / 48.).clamp(0., w - 1.) as usize;
+                        let v = (top + side * (row as f64 + 0.5) / 48.).clamp(0., h - 1.) as usize;
+                        let i = (v * image.width() as usize + u) * 4;
+                        pixels.extend_from_slice(&image.data()[i..i + 4]);
+                    }
+                }
+                cpui::Bitmap::from_rgba(48, 48, pixels)
+            })
+            .collect();
+        Self {
+            page: ed.page().id.clone(),
+            generation: ed.generation,
+            icons,
+        }
+    }
+}
 impl Tools {
     pub(super) fn clear_thumbs(&mut self) {
+        self.navigator = None;
         self.thumbs.clear();
         self.guide_layer = None;
     }
@@ -758,6 +803,17 @@ impl Tools {
     }
     pub fn refresh(&mut self, ed: &Editor, cache: &Stream) {
         let i = ed.view.index;
+        if self.mode == Mode::Frames
+            && !ed.view.overview
+            && (2..=6).contains(&ed.page().panels.len())
+            && self
+                .navigator
+                .as_ref()
+                .is_none_or(|v| v.page != ed.page().id || v.generation != ed.generation)
+            && let Some(image) = cache.get(i, true)
+        {
+            self.navigator = Some(FrameStrip::new(ed, image));
+        }
         let guide = self.mode == Mode::Frames
             && ed.page().whole
             && ed.page().guide.unwrap_or_default() > 0.
@@ -1163,7 +1219,7 @@ fn neg_toggle(ui: &mut Ui<'_>, on: &mut bool, value: &str) {
     }
 }
 #[allow(clippy::too_many_arguments)]
-fn words(
+pub(super) fn words(
     ui: &mut Ui<'_>,
     studio: &mut Studio,
     input: &mut bool,
@@ -1174,6 +1230,7 @@ fn words(
     height: i32,
 ) {
     ui.key(key, |ui| {
+        studio.hints[slot].before_field(ui, value);
         let r = ui.textarea(value).w_fill().h(height).response();
         *input |= r.focused();
         if slot == 1 {
@@ -1325,6 +1382,14 @@ fn actor_inspector(
             }
             ui.text("").w_fill();
             ui.copy_button(&actor.role.prompt);
+            if mini(
+                ui,
+                "清空角色提示词",
+                Icon::Trash,
+                actor.role.prompt.is_empty(),
+            ) {
+                actor.role.prompt.clear();
+            }
             neg_toggle(ui, &mut tools.negatives[3], &actor.role.negative);
         });
         if tools.negatives[3] {
@@ -1453,13 +1518,43 @@ fn frames(
             .iter()
             .filter(|p| p.image.is_some())
             .count();
+        let side = studio
+            .prefs
+            .sidebar
+            .unwrap_or(if ui.window_size().0 >= 1300. {
+                398.
+            } else if ui.window_size().0 >= 1150. {
+                352.
+            } else {
+                304.
+            });
+        let show_images = (2..=6).contains(&total) && side >= 36. + total as f32 * 55.;
+        let icons = tools
+            .navigator
+            .as_ref()
+            .filter(|v| v.page == ed.page().id && v.generation == ed.generation);
         for start in (0..total).step_by(6) {
             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                ui.text(if start == 0 { "画格" } else { "" }).muted().w(30);
+                if !show_images {
+                    ui.text(if start == 0 { "画格" } else { "" }).muted().w(30);
+                }
                 for k in start..(start + 6).min(total) {
                     let panel = &ed.page().panels[k];
                     let missing = !ed.page().whole && panel.image.is_none();
-                    let button = ui.button(format!("{:02}", k + 1)).w(32).small();
+                    let button = if show_images {
+                        let button = ui.button(k + 1).w_fill().icon_size(24).icon_gap(4);
+                        if missing {
+                            button.icon(Icon::Image).icon_size(16)
+                        } else if let Some(img) =
+                            icons.and_then(|v| v.icons.get(k)).and_then(Option::as_ref)
+                        {
+                            button.icon(img)
+                        } else {
+                            button
+                        }
+                    } else {
+                        ui.button(format!("{:02}", k + 1)).w(32).small()
+                    };
                     let r = if ed.view.active == k {
                         button.primary()
                     } else if missing {
@@ -1482,7 +1577,7 @@ fn frames(
                         studio.role = 0;
                     }
                 }
-                if start == 0 && !ed.page().whole && filled < total && total < 6 {
+                if !show_images && start == 0 && !ed.page().whole && filled < total && total < 6 {
                     ui.text("").w_fill();
                     ui.text(format!("缺 {}", total - filled))
                         .muted()
@@ -1584,11 +1679,12 @@ fn frames(
         .gap(6)
         .bg(surface)
         .children(|ui| {
-            let title: &str = if whole {
-                "整页描述"
+            let title = if whole {
+                "整页描述".to_string()
             } else {
-                "画面描述"
+                format!("画面描述  {:02}", ed.view.active + 1)
             };
+            let mut value = f.prompt.clone();
             ui.row().items_center().gap(2).w_fill().children(|ui| {
                 ui.text(title).font_semibold().w_fill();
                 if mini(ui, "导入图片", Icon::FolderOpen, false) {
@@ -1602,9 +1698,11 @@ fn frames(
                     tools.framing = !tools.framing;
                 }
                 ui.copy_button(&f.prompt);
+                if mini(ui, "清空画面描述", Icon::Trash, f.prompt.is_empty()) {
+                    value.clear();
+                }
                 neg_toggle(ui, &mut tools.negatives[1], &f.negative);
             });
-            let mut value = f.prompt.clone();
             words(
                 ui,
                 studio,
@@ -1613,7 +1711,7 @@ fn frames(
                 &model,
                 (i, &f.id, "prompt", epoch),
                 1,
-                if whole { 62 } else { 82 },
+                if whole { 62 } else { 76 },
             );
             if value != f.prompt {
                 ed.panel_prompt(false, value);
