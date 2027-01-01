@@ -25,6 +25,25 @@ use std::{
 };
 use studio::{Section, Studio};
 const WIDTH: f32 = 304.;
+fn shape_label(s: &manga_core::Shape) -> &'static str {
+    use manga_core::Shape::*;
+    match s {
+        Box => "方框",
+        Oval => "对白",
+        Soft => "柔边",
+        Rounded => "圆角",
+        Caption => "旁白",
+        Shout => "喊叫",
+        Harsh => "尖叫",
+        Thought => "思考",
+        EllipseMind => "心声",
+        Polygon => "多边",
+        Concentration => "集中",
+        Strokes => "粗边",
+        DoubleStrokes => "双线",
+        Text => "文字",
+    }
+}
 fn mini(ui: &mut Ui<'_>, name: &str, icon: Icon, disabled: bool) -> bool {
     let response = ui
         .button(name)
@@ -166,40 +185,14 @@ impl Window {
             self.input = false;
             return;
         }
-        let mut idx = ed.selected;
-        let objects = ed
-            .page()
-            .bubbles
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !b.hidden && !b.locked)
-            .map(|(i, b)| {
-                let name = if b.sticker.is_some() {
-                    "贴图".into()
-                } else {
-                    b.text
-                        .lines()
-                        .next()
-                        .unwrap_or("空白")
-                        .chars()
-                        .take(14)
-                        .collect::<String>()
-                };
-                (Some(i), format!("{:02}    {name}", i + 1))
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text(if ed.selected.is_some() {
+                "对象属性"
+            } else {
+                "编辑"
             })
-            .collect::<Vec<_>>();
-        ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text("当前对象").muted();
-            if ui
-                .select(&mut idx, &objects)
-                .placeholder("未选择")
-                .w_fill()
-                .changed()
-                && let Some(i) = idx
-            {
-                ed.select_object(i, false);
-                self.field_epoch += 1;
-            }
+            .font_semibold()
+            .w_fill();
             if mini(ui, "图层", Icon::Layers, false) {
                 self.dock.open = !self.dock.open;
             }
@@ -409,10 +402,11 @@ impl Window {
                                     }
                                 }
                                 ui.scroll()
-                                    .h((fonts.len() as f32 * 32.).min(240.))
+                                    .h((fonts.len() as f32 * 60.).min(290.))
                                     .w_fill()
                                     .children(|ui| {
                                         for name in fonts {
+                                            self.fonts.sample(ui, &name);
                                             let b = ui.button(&name).small().w_fill();
                                             if (if style.font.as_deref().unwrap_or("微软雅黑")
                                                 == name
@@ -562,6 +556,7 @@ impl Window {
                                         ui.image(img).size(38, 28);
                                     });
                             });
+                        ui.tooltip(&hit, shape_label(shape));
                         if hit.clicked() {
                             style.shape = shape.clone();
                         }
@@ -646,15 +641,19 @@ impl Window {
                             .items_center()
                             .justify_center()
                             .children_with_response(|ui| {
-                                ui.image(img).size(52, 38);
+                                ui.image(img).size(44, 30);
+                                ui.text(shape_label(shape))
+                                    .text_size(11)
+                                    .text_color(Color::hex(0x344358));
                             });
                         if hit.clicked() {
-                            let mut style = self
-                                .studio
-                                .prefs
-                                .default_style
-                                .clone()
-                                .unwrap_or_else(default_style);
+                            let mut style =
+                                self.studio.prefs.default_style.clone().unwrap_or_else(|| {
+                                    manga_core::Lettering {
+                                        horizontal: true,
+                                        ..default_style()
+                                    }
+                                });
                             style.shape = shape.clone();
                             ed.add();
                             ed.edit(false, |b| b.style = Some(style));
@@ -662,17 +661,6 @@ impl Window {
                         }
                     }
                 });
-            }
-            if !objects.is_empty() {
-                ui.text("本页对象").font_semibold();
-                for (id, name) in objects {
-                    if let Some(i) = id
-                        && ui.button(name).ghost().w_fill().clicked()
-                    {
-                        ed.select_object(i, ui.input().shift);
-                        self.field_epoch += 1;
-                    }
-                }
             }
         }
     }
@@ -690,7 +678,8 @@ impl App for Window {
         let settings_open = self.overview.open
             || ui.is_dialog_open("preferences")
             || ui.is_dialog_open("palette")
-            || ui.is_dialog_open("take-info");
+            || ui.is_dialog_open("take-info")
+            || ui.is_dialog_open("takes");
         let side = self
             .studio
             .prefs
@@ -1066,6 +1055,24 @@ impl App for Window {
                     {
                         return;
                     }
+                    if self.tools.mode == Mode::Frames
+                        && (hit.pressed() || hit.clicked())
+                        && !self.tools.anchors(&self.ed).iter().any(|(_, a, b)| {
+                            ui.pointer()
+                                .is_some_and(|(x, y)| (x - a).hypot(y - b) < 11.)
+                        })
+                        && (ui.input().pressed || hit.clicked())
+                        && let Some((x, y)) = ui.pointer()
+                        && self.ed.grab(x, y)
+                    {
+                        self.tools.mode = Mode::Edit;
+                        if !hit.pressed() {
+                            self.ed.end_drag();
+                        }
+                        self.field_epoch += 1;
+                        ui.request_repaint();
+                        return;
+                    }
                     if self
                         .tools
                         .anchor_input(&mut self.ed, &mut self.studio, ui, hit.pressed())
@@ -1217,6 +1224,29 @@ impl App for Window {
             });
         });
         self.tools.take_info(ui, &mut self.ed, &mut self.studio);
+        ui.dialog("takes").w(620).children(|ui| {
+            ui.row().items_center().w_fill().children(|ui| {
+                ui.heading("替换图片").w_fill();
+                if ui
+                    .button("全书生成记录")
+                    .small()
+                    .icon(Icon::Image)
+                    .clicked()
+                {
+                    ui.close_dialog("takes");
+                    self.gallery.project();
+                    ui.request_repaint();
+                }
+                if mini(ui, "关闭", Icon::Close, false) {
+                    ui.close_dialog("takes");
+                }
+            });
+            if self.ed.panel().is_none_or(|p| p.candidates.is_empty()) {
+                ui.text("当前没有其他候选图").muted();
+            } else {
+                controls::candidates(ui, &mut self.ed, &mut self.tools, &mut self.studio);
+            }
+        });
         if self.studio.section == Section::Settings {
             self.studio.section = Section::Main;
             self.studio.options = 0;
@@ -1538,8 +1568,13 @@ impl App for Window {
                             f.rect(Rect::new(x - 3., y - 3., 6., 6.), Color::hex(0xffffff))
                         }
                         let (x, y) = points[4];
-                        f.rounded(Rect::new(x - 5., y - 5., 10., 10.), 5., blue);
-                        f.rounded(Rect::new(x - 3., y - 3., 6., 6.), 3., Color::hex(0xffffff))
+                        let (a, b) = points[1];
+                        for k in 1..13 {
+                            let t = k as f32 / 13.;
+                            f.rect(Rect::new(a + (x - a) * t, b + (y - b) * t, 1.6, 1.6), blue);
+                        }
+                        f.rounded(Rect::new(x - 7., y - 7., 14., 14.), 7., blue);
+                        f.rounded(Rect::new(x - 4., y - 4., 8., 8.), 4., Color::hex(0xffffff))
                     }
                     if let Some((x, y)) = tail {
                         f.rounded(
@@ -1554,10 +1589,14 @@ impl App for Window {
         });
     }
 }
+fn app_icon() -> cpui::Bitmap {
+    cpui::Bitmap::from_png(include_bytes!("../../cpu/atelier.png")).expect("app icon")
+}
 fn main() -> Result<(), cpui::Error> {
     let args = std::env::args_os().nth(1).map(PathBuf::from);
     let example = std::env::current_exe().unwrap().with_file_name("sample");
-    let options = Options::new("Manga Atelier  /  CPUI · 16")
+    let options = Options::new("Manga Atelier  /  CPUI · 17")
+        .icon(app_icon())
         .size(1400, 900)
         .min_size(1020, 670)
         .appearance(cpui::Appearance::Light);
@@ -1891,7 +1930,7 @@ mod tests {
             let y = paper.1 + paper.3 * 0.6;
             assert!(book.grab(x, y));
             book.drag_motion(x + 3., y + 18., true, false);
-            assert_eq!(book.guides[0], Some(0.5));
+            assert_eq!(book.guides[0], None);
             book.motion(x + 20., y + 18.);
             book.end_drag();
             for (b, prev) in book.page().bubbles.iter().zip(&original) {
@@ -1979,6 +2018,18 @@ mod tests {
         }
         let rev = app.ed.revision;
         app.ed.add();
+        assert!(
+            app.ed
+                .page()
+                .bubbles
+                .last()
+                .unwrap()
+                .style
+                .as_ref()
+                .unwrap()
+                .horizontal
+        );
+        let orig_tail = app.ed.page().bubbles.last().unwrap().tail;
         for _ in 0..100 {
             ctx.frame(&mut screen, &mut app);
             if app.cache.ready(i) && (0..5).all(|j| app.cache.get(j, true).is_some()) {
@@ -2001,6 +2052,7 @@ mod tests {
         ctx.input.released = true;
         ctx.frame(&mut screen, &mut app);
         assert_ne!(app.ed.page().bubbles.last().unwrap().center, original);
+        assert_ne!(app.ed.page().bubbles.last().unwrap().tail, orig_tail);
         app.ed.undo(false);
         assert_eq!(app.ed.page().bubbles.last().unwrap().center, original);
         app.ed.undo(true);
@@ -2027,8 +2079,10 @@ mod tests {
         assert!(app.ed.page().bubbles.last().unwrap().text.contains("雪"));
         assert_eq!(count_before, app.ed.page().bubbles.len());
         app.field_epoch += 1;
-        app.ed
-            .edit(true, |b| b.text = "下雪了，\n一起走吧。".into());
+        app.ed.edit(true, |b| {
+            b.text = "下雪了，\n一起走吧。".into();
+            b.style.as_mut().unwrap().horizontal = false;
+        });
         ctx.frame(&mut screen, &mut app);
         ctx.frame(&mut screen, &mut app);
         if let Ok(path) = std::env::var("ATELIER_LAB_SNAPSHOT") {
@@ -2150,6 +2204,25 @@ mod tests {
                 }
                 snap(&mut wide, name);
                 if !dark {
+                    let bubble = app.ed.page().bubbles[1].clone();
+                    let (paper, _) = app.ed.view.paper().unwrap();
+                    let point = (
+                        paper.0 + paper.2 * bubble.center[0] as f32,
+                        paper.1 + paper.3 * bubble.center[1] as f32,
+                    );
+                    desk.input.pointer = Some(point);
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = true;
+                    desk.input.pressed = true;
+                    desk.frame(&mut wide, &mut app);
+                    desk.input.down = false;
+                    desk.input.released = true;
+                    desk.frame(&mut wide, &mut app);
+                    assert_eq!(app.ed.selected, Some(1), "bubble over frame");
+                    assert!(app.tools.mode == Mode::Edit);
+                    desk.frame(&mut wide, &mut app);
+                    snap(&mut wide, "bubble.png");
+                    app.tools.switch(&mut app.ed, Mode::Frames);
                     app.dock.open = true;
                     for _ in 0..3 {
                         desk.frame(&mut wide, &mut app);

@@ -124,3 +124,45 @@ pub async fn translate_terms(terms: &[String]) -> Result<Vec<String>, String> {
         })
         .collect())
 }
+pub async fn translate_with(bing: bool, terms: &[String]) -> Result<Vec<String>, String> {
+    if !bing {
+        return translate_terms(terms).await;
+    }
+    if terms.len() > 8 || terms.iter().any(|s| s.len() > 250) {
+        return Err("补译请求无效".into());
+    }
+    let key =
+        std::env::var("AZURE_TRANSLATOR_KEY").map_err(|_| "缺少 Microsoft Translator 密钥")?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| "网络不可用")?;
+    let body = terms
+        .iter()
+        .map(|s| serde_json::json!({"Text":s}))
+        .collect::<Vec<_>>();
+    let mut req = client
+        .post("https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=zh-Hans")
+        .header("Ocp-Apim-Subscription-Key", key);
+    if let Ok(region) = std::env::var("AZURE_TRANSLATOR_REGION") {
+        req = req.header("Ocp-Apim-Subscription-Region", region);
+    }
+    let rows: Vec<serde_json::Value> = req
+        .json(&body)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "微软补译失败")?
+        .json()
+        .await
+        .map_err(|_| "补译响应无效")?;
+    rows.into_iter()
+        .map(|r| {
+            r["translations"][0]["text"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "补译响应无效".into())
+        })
+        .collect()
+}

@@ -16,7 +16,7 @@ pub struct Hints {
     accept: bool,
     text: String,
     focused: bool,
-    online: (bool, bool),
+    online: (bool, bool, bool),
     at: Option<Instant>,
     pending: Option<Receiver<Matches>>,
     result: Matches,
@@ -81,7 +81,8 @@ impl Hints {
         }
         let (range, query) = completion(text, self.caret);
         let online = prefs.translate;
-        let settings = (online, prefs.online_tags);
+        let bing = prefs.bing;
+        let settings = (online, prefs.online_tags, bing);
         if focused && !self.focused {
             self.result.suggestions.clear();
             self.at = Some(Instant::now());
@@ -156,7 +157,8 @@ impl Hints {
                         .collect();
                     if !missing.is_empty()
                         && let Ok(rt) = manga_nai::runtime()
-                        && let Ok(rows) = rt.block_on(tags::translate_terms(
+                        && let Ok(rows) = rt.block_on(tags::translate_with(
+                            bing,
                             &missing
                                 .iter()
                                 .map(|(_, t)| (*t).clone())
@@ -232,25 +234,22 @@ impl Hints {
                             ui.tooltip(&response, raw);
                         }
                         ui.popover(&response).children(|ui| {
-                            ui.column().w(240).gap(8).children(|ui| {
-                                ui.text(raw).font_semibold();
-                                ui.text(gloss.map_or("未收录", String::as_str)).muted();
-                                for (name, kind) in [("括号权重", false), ("数值权重", true)]
-                                {
-                                    ui.row().w_fill().items_center().gap(4).children(|ui| {
-                                        let (_, depth, amount) = weight(raw);
-                                        ui.text(name).w_fill();
+                            let (_, toolbar) =
+                                ui.row().gap(3).items_center().children_with_response(|ui| {
+                                    let (_, depth, amount) = weight(raw);
+                                    for kind in [false, true] {
                                         ui.text(if kind {
                                             format!(
                                                 "{:.2}",
                                                 amount.unwrap_or_else(|| 1.05f64.powi(depth))
                                             )
                                         } else {
-                                            format!("{depth:+}")
+                                            format!("{{{depth:+}}}")
                                         })
+                                        .text_size(12)
                                         .muted();
                                         for (label, step) in [("−", -1), ("+", 1)] {
-                                            if ui.button(label).small().clicked() {
+                                            if ui.button(label).w(24).small().clicked() {
                                                 update = Some((
                                                     range.clone(),
                                                     adjust(raw, kind, step, ui.input().shift),
@@ -258,18 +257,31 @@ impl Hints {
                                                 ui.close_popover();
                                             }
                                         }
-                                    });
-                                }
-                                if ui.button("移除词条").small().ghost().w_fill().clicked() {
-                                    update =
-                                        Some((remove_span(text, range.clone()), String::new()));
-                                    ui.close_popover();
-                                }
-                                if ui.button("移除权重").ghost().w_fill().clicked() {
-                                    update = Some((range.clone(), weight(raw).0.to_owned()));
-                                    ui.close_popover();
-                                }
-                            });
+                                    }
+                                    if mini(ui, "清除权重", Icon::Undo, false) {
+                                        update = Some((range.clone(), weight(raw).0.to_owned()));
+                                        ui.close_popover();
+                                    }
+                                    if mini(ui, "移除词条", Icon::Trash, false) {
+                                        update =
+                                            Some((remove_span(text, range.clone()), String::new()));
+                                        ui.close_popover();
+                                    }
+                                });
+                            let a = response.rect();
+                            let b = toolbar.rect();
+                            if b.w > 0.
+                                && ui.pointer().is_none_or(|(x, y)| {
+                                    ![a, b].iter().any(|r| {
+                                        x >= r.x - 14.
+                                            && x <= r.x + r.w + 14.
+                                            && y >= r.y - 14.
+                                            && y <= r.y + r.h + 14.
+                                    })
+                                })
+                            {
+                                ui.close_popover();
+                            }
                         });
                     }
                 });

@@ -25,12 +25,19 @@ impl Covers {
         if let Some(img) = self.0.get(name) {
             ui.image(img).size(size, size).response().clicked()
         } else {
-            ui.button("封面")
-                .icon(Icon::Palette)
-                .icon_only()
-                .large()
+            let bg = ui.theme().secondary;
+            let (_, r) = ui
+                .column()
                 .w(size)
-                .clicked()
+                .h(size)
+                .bg(bg)
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .children_with_response(|ui| {
+                    ui.icon(Icon::Palette);
+                });
+            r.clicked()
         }
     }
 }
@@ -442,11 +449,7 @@ impl Studio {
         ui.row().gap(6).w_fill().children(|ui| {
             let saved = self.prefs.artists.iter().any(|v| v.name == r.name);
             let update = ui
-                .button(if saved {
-                    "更新收藏"
-                } else {
-                    "收藏画风"
-                })
+                .button(if saved { "更新收藏" } else { "画师串" })
                 .icon(Icon::Save)
                 .w_fill()
                 .disabled(r.name.trim().is_empty())

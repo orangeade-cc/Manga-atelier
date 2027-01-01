@@ -7,9 +7,21 @@ pub struct Fonts {
     names: Vec<String>,
     query: String,
     status: String,
+    samples: std::collections::HashMap<(String, bool), Option<cpui::Bitmap>>,
 }
 impl Fonts {
+    pub fn sample(&mut self, ui: &mut Ui<'_>, name: &str) {
+        let dark = ui.theme().is_dark();
+        let tile = self.samples.entry((name.into(), dark)).or_insert_with(|| {
+            let raw = media::font_sample(name, dark)?;
+            cpui::Bitmap::from_rgba(raw.width(), raw.height(), raw.into_raw())
+        });
+        if let Some(img) = tile {
+            ui.image(img).size(126, 25);
+        }
+    }
     pub fn open(&mut self) {
+        self.samples.clear();
         self.names = media::font_names();
         self.query.clear()
     }
@@ -44,42 +56,52 @@ impl Fonts {
             .unwrap_or_else(|| "微软雅黑".into());
         let mut names = ["微软雅黑", "宋体", "黑体", "楷体", "Arial"]
             .into_iter()
-            .chain(self.names.iter().map(String::as_str))
+            .chain(self.names.clone().iter().map(String::as_str))
+            .map(str::to_string)
             .collect::<Vec<_>>();
         names.sort_by_key(|v| !studio.prefs.favorites.iter().any(|name| name == v));
-        for name in names {
+        let surface = ui.theme().surface;
+        for name in names.iter().map(String::as_str) {
             if !name.to_lowercase().contains(&self.query.to_lowercase()) {
                 continue;
             }
-            ui.row().gap(6).w_fill().items_center().children(|ui| {
-                let b = ui.button(name).w_fill();
-                if (if selected == name {
-                    b.primary()
-                } else {
-                    b.ghost()
-                })
-                .clicked()
-                {
-                    ed.edit(false, |b| {
-                        b.style.get_or_insert_with(default_style).font = Some(name.to_owned())
-                    });
-                    studio.section = Section::Main;
-                }
-                let pinned = studio.prefs.favorites.iter().any(|v| v == name);
-                if ui
-                    .button(if pinned { "★" } else { "☆" })
-                    .small()
-                    .ghost()
-                    .clicked()
-                {
-                    if pinned {
-                        studio.prefs.favorites.retain(|v| v != name)
+            ui.row()
+                .gap(5)
+                .p(5)
+                .rounded_md()
+                .bg(surface)
+                .w_fill()
+                .items_center()
+                .children(|ui| {
+                    self.sample(ui, name);
+                    let b = ui.button(name).w_fill();
+                    if (if selected == name {
+                        b.primary()
                     } else {
-                        studio.prefs.favorites.push(name.to_owned())
+                        b.ghost()
+                    })
+                    .clicked()
+                    {
+                        ed.edit(false, |b| {
+                            b.style.get_or_insert_with(default_style).font = Some(name.to_owned())
+                        });
+                        studio.section = Section::Main;
                     }
-                    studio.save_settings()
-                }
-            });
+                    let pinned = studio.prefs.favorites.iter().any(|v| v == name);
+                    if ui
+                        .button(if pinned { "★" } else { "☆" })
+                        .small()
+                        .ghost()
+                        .clicked()
+                    {
+                        if pinned {
+                            studio.prefs.favorites.retain(|v| v != name)
+                        } else {
+                            studio.prefs.favorites.push(name.to_owned())
+                        }
+                        studio.save_settings()
+                    }
+                });
         }
         if ui.button("导入字体…").w_fill().clicked() {
             ui.show_file_dialog(

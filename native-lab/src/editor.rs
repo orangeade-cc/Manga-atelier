@@ -274,12 +274,7 @@ impl Editor {
             let slot = &mut self.source.book.pages[i];
             self.original.entry(i).or_insert_with(|| slot.clone());
             let rebuild = match &prev {
-                Step::Page(page) => {
-                    page.stack != slot.stack
-                        || page.panels != slot.panels
-                        || page.full != slot.full
-                        || page.whole != slot.whole
-                }
+                Step::Page(page) => base_changed(page, slot),
                 Step::Grid(_) => false,
                 Step::Pop(mask) | Step::Push(mask, _) => !*mask,
             };
@@ -343,7 +338,10 @@ impl Editor {
             text: "对白".into(),
             center: [x, 0.42],
             tail: [x + 0.12, 0.56],
-            style: Some(default_style()),
+            style: Some(manga_core::Lettering {
+                horizontal: true,
+                ..default_style()
+            }),
             locked: false,
             hidden: false,
             sticker: None,
@@ -723,25 +721,15 @@ impl Editor {
             for axis in 0..2 {
                 let size = [paper.2, paper.3][axis];
                 let radius = (radii[axis] * paper.2 / p.width as f32 / size) as f64;
-                let targets = [0., 0.5, 1.]
-                    .into_iter()
-                    .chain(
-                        p.bubbles
-                            .iter()
-                            .filter(|t| {
-                                !t.hidden && t.id != start.id && !self.group.contains(&t.id)
-                            })
-                            .map(|t| t.center[axis]),
-                    )
-                    .chain(
-                        p.panels
-                            .iter()
-                            .flat_map(|f| [f.rect[axis], f.rect[axis] + f.rect[axis + 2]]),
-                    );
-                let mut distance = 5. / size as f64;
+                let targets = [0., 1.].into_iter().chain(
+                    p.panels
+                        .iter()
+                        .flat_map(|f| [f.rect[axis], f.rect[axis] + f.rect[axis + 2]]),
+                );
+                let mut distance = 3. / size as f64;
                 let raw = pos[axis];
                 for t in targets {
-                    for offset in [0., -radius, radius] {
+                    for offset in [-radius, radius] {
                         let c = t - offset;
                         if (0.0..=1.).contains(&c) && (c - raw).abs() < distance {
                             distance = (c - raw).abs();
@@ -780,6 +768,11 @@ impl Editor {
                 }
             } else {
                 *slot = pos;
+                if !drag.tail {
+                    b.tail = std::array::from_fn(|a| {
+                        (start.tail[a] + pos[a] - start.center[a]).clamp(0., 1.)
+                    });
+                }
             }
             self.touch();
         }

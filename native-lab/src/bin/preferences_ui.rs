@@ -372,13 +372,26 @@ impl Studio {
                                                     .w_fill()
                                                     .changed();
                                                 changed |= ui
-                                                    .switch(
-                                                        &mut self.prefs.translate,
-                                                        "Google 在线补译",
-                                                    )
+                                                    .switch(&mut self.prefs.translate, "在线补译")
                                                     .label_left()
                                                     .w_fill()
                                                     .changed();
+                                                if self.prefs.translate {
+                                                    changed |= ui
+                                                        .segmented(&mut self.prefs.bing)
+                                                        .w_fill()
+                                                        .children(|g| {
+                                                            g.item(false, "Google");
+                                                            g.item(true, "Bing");
+                                                        });
+                                                    if self.prefs.bing
+                                                        && std::env::var_os("AZURE_TRANSLATOR_KEY")
+                                                            .is_none()
+                                                    {
+                                                        ui.text("需要 Microsoft Translator 密钥")
+                                                            .muted();
+                                                    }
+                                                }
                                             });
                                             group(ui, |ui| {
                                                 changed |= ui

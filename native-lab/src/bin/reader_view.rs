@@ -10,7 +10,19 @@ struct Photo {
     path: PathBuf,
     version: String,
 }
+pub(super) fn folder_cover(dir: &Path) -> Option<cpui::Bitmap> {
+    let mut files = vec![];
+    scan(dir, &mut files);
+    files.sort();
+    let img = files
+        .iter()
+        .find_map(|p| atelier_native_lab::media::thumbnail(p, None))?;
+    cpui::Bitmap::from_rgba(img.width(), img.height(), img.into_raw())
+}
 pub struct Reader {
+    mask_edit: bool,
+    pure: bool,
+    viewport: f32,
     pages: Vec<Page>,
     local: Vec<Photo>,
     project: Option<PathBuf>,
@@ -86,6 +98,8 @@ impl Reader {
     }
     fn new(pages: Vec<Page>, local: Vec<Photo>, project: Option<PathBuf>, i: usize) -> Self {
         Self {
+            mask_edit: false,
+            pure: false,
             pages,
             local,
             project,
@@ -98,6 +112,7 @@ impl Reader {
             first: Some(i),
             active: i,
             dirty: HashSet::new(),
+            viewport: 0.,
             stroke: None,
             erase: false,
             brush: 40,
@@ -105,6 +120,24 @@ impl Reader {
             exit: None,
             failed: HashSet::new(),
         }
+    }
+    pub(super) fn sync_masks(&mut self, ed: &mut Editor) {
+        if self.project.is_none() || self.stroke.is_some() {
+            return;
+        }
+        for &i in &self.dirty {
+            let page = &self.pages[i];
+            let original = ed.source.page(i);
+            if page.id == original.id && (page.mask != original.mask || page.grid != original.grid)
+            {
+                ed.navigate(Action::Goto(i));
+                ed.change(|p| {
+                    p.mask.clone_from(&page.mask);
+                    p.grid = page.grid;
+                });
+            }
+        }
+        self.dirty.clear();
     }
     pub fn clean(&self) -> bool {
         self.dirty.is_empty()
@@ -193,7 +226,13 @@ impl Reader {
     }
     pub fn ui(&mut self, ui: &mut Ui<'_>) {
         let (width, h) = ui.window_size();
-        let w = width - 240.;
+        self.viewport = h;
+        if ui.key_pressed(Key::Tab) || self.pure && ui.key_pressed(Key::Escape) {
+            self.pure = !self.pure;
+            self.first = Some(self.active);
+        }
+        let w = if self.pure { width } else { width - 240. };
+        let mut anchor = None;
         let loose = !self.local.is_empty();
         let mut j = self.active;
         let mut jump = self.first.is_some();
@@ -205,22 +244,34 @@ impl Reader {
         }
         if ui.pointer().is_some_and(|(x, _)| x < w) {
             if ui.input().command && ui.input().scroll != 0. {
-                self.width = (self.width + ui.input().scroll.signum() * 50.).clamp(300., w);
-                self.first = Some(j)
+                if let Some((_, py)) = ui.pointer()
+                    && let Some((i, b)) = self
+                        .visible
+                        .iter()
+                        .find(|(_, b)| py >= b.1 && py < b.1 + b.3)
+                {
+                    anchor = Some((*i, (py - b.1) / b.3, py));
+                }
+                self.width = (self.width - ui.input().scroll.signum() * 50.).clamp(180., w - 24.);
+                if anchor.is_none() {
+                    self.first = Some(j)
+                }
             } else {
-                self.offset -= ui.input().scroll
+                if self.single && ui.input().scroll != 0. {
+                    self.first = Some(if ui.input().scroll > 0. {
+                        (j + 1).min(self.pages.len() - 1)
+                    } else {
+                        j.saturating_sub(1)
+                    })
+                } else {
+                    self.offset += ui.input().scroll;
+                }
             }
         }
         jump |= self.first.is_some();
         let single_page = self.first.unwrap_or(j);
-        let page = &self.pages[single_page];
-        let width = if self.single {
-            self.width
-                .min(w - 24.)
-                .min((h - 24.) * page.width as f32 / page.height as f32)
-        } else {
-            self.width.min(w - 24.)
-        };
+
+        let width = self.width.min(w - 24.);
         let mut total = 0.;
         self.visible.clear();
         for (i, p) in self.pages.iter().enumerate() {
@@ -229,11 +280,16 @@ impl Reader {
             }
             let height = width * p.height as f32 / p.width as f32;
             if self.single {
-                total = (h - height) * 0.5;
+                total = ((h - height) * 0.5).max(0.);
                 j = i;
             }
             if self.first == Some(i) {
-                self.offset = total
+                self.offset = total.max(0.);
+            }
+            if let Some((k, fraction, y)) = anchor
+                && i == k
+            {
+                self.offset = total + fraction * height - y;
             }
             self.visible
                 .push((i, Box2((w - width) * 0.5, total, width, height)));
@@ -257,7 +313,7 @@ impl Reader {
             if let Some((x, y)) = ui.pointer()
                 && let Some(&(i, r)) = self.visible.iter().find(|(_, r)| r.has(x, y))
             {
-                if loose && hit.pressed() && self.images.contains_key(&i) {
+                if !self.pure && self.mask_edit && hit.pressed() && self.images.contains_key(&i) {
                     if self.stroke != Some(i) {
                         self.pages[i].mask.push(Stroke {
                             points: vec![],
@@ -276,7 +332,7 @@ impl Reader {
                     j = i;
                 } else if hit.clicked() {
                     j = i;
-                    if !loose {
+                    if !loose && !self.mask_edit && !self.pure {
                         self.exit = Some(i)
                     }
                 }
@@ -294,112 +350,213 @@ impl Reader {
                 self.active = j
             }
             let i = self.active;
-            ui.scroll().w(240).h_fill().gap(12).p(14).children(|ui| {
-                if ui
-                    .button(if loose {
-                        "返回书架"
-                    } else {
-                        "返回当前页编辑"
-                    })
-                    .w_fill()
-                    .disabled(!self.clean())
-                    .clicked()
-                {
-                    self.exit = Some(i)
-                }
-                if ui.segmented(&mut self.single).w_fill().children(|g| {
-                    g.item(false, "连续阅读");
-                    g.item(true, "单页");
-                }) {
-                    self.first = Some(i)
-                }
-                ui.row().items_center().w_fill().children(|ui| {
-                    if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {
-                        self.first = Some(i - 1)
+            if self.pure {
+                return;
+            }
+            let surface = ui.theme().surface;
+            ui.scroll()
+                .w(240)
+                .h_fill()
+                .gap(10)
+                .p(14)
+                .bg(surface)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.heading("看图器").w_fill();
+                        ui.text(format!(
+                            "{} × {}",
+                            self.pages[i].width, self.pages[i].height
+                        ))
+                        .muted()
+                        .text_size(12);
+                    });
+                    let nav = ui
+                        .custom_area(78, Sizing::FILL, if self.mask_edit { 112 } else { 204 })
+                        .opaque()
+                        .response();
+                    if nav.pressed()
+                        && let Some((_, py)) = ui.pointer()
+                        && let Some((_, b)) = self.visible.iter().find(|(k, _)| *k == i)
+                    {
+                        let r = nav.rect();
+                        let ph = r.h.min(r.w * b.3 / b.2);
+                        let t = ((py - r.y - (r.h - ph) * 0.5) / ph).clamp(0., 1.);
+                        self.offset = (self.offset + b.1 + t * b.3 - h / 2.).max(0.);
+                        ui.request_repaint();
                     }
-                    ui.text(format!("{:02} / {}", i + 1, self.pages.len()))
-                        .w_fill()
+                    ui.text(self.pages[i].title.chars().take(18).collect::<String>())
                         .font_semibold();
-                    if mini(ui, "下一页", Icon::ChevronRight, i + 1 >= self.pages.len()) {
-                        self.first = Some(i + 1)
-                    }
-                });
-                ui.text(&self.pages[i].title);
-                if ui.slider(&mut self.width, 300.0..=w).w_fill().changed() {
-                    self.first = Some(i)
-                }
-                if loose {
-                    ui.text(format!("笔径  {} px", self.brush));
-                    ui.slider(&mut self.brush, 2..=300).w_fill();
-                    let mut grid = self.pages[i].grid.unwrap_or(14);
-                    ui.text(format!("格宽  {grid} px"));
-                    ui.slider(&mut grid, 2..=150).w_fill();
-                    if grid != self.pages[i].grid.unwrap_or(14) {
-                        self.pages[i].grid = Some(grid);
-                        if !self.pages[i].mask.is_empty() {
-                            self.dirty.insert(i);
-                        }
-                    }
                     if ui
-                        .button(if self.erase {
-                            "切换画笔"
+                        .button(if loose {
+                            "返回书架"
                         } else {
-                            "切换橡皮"
+                            "编辑当前页"
                         })
-                        .clicked()
-                    {
-                        self.erase = !self.erase
-                    }
-                    if (ui.button("撤销").clicked()
-                        || ui.shortcut_pressed(Shortcut::command('z'))
-                        || ui.key_pressed(Key::Undo))
-                        && self.pages[i].mask.pop().is_some()
-                    {
-                        if self.pages[i].mask.is_empty() {
-                            self.dirty.remove(&i);
-                        } else {
-                            self.dirty.insert(i);
-                        }
-                    }
-                    if (ui
-                        .button("保存当前图片")
+                        .icon(if loose { Icon::Home } else { Icon::Type })
                         .primary()
-                        .disabled(!self.dirty.contains(&i))
+                        .w_fill()
+                        .disabled(loose && !self.clean())
                         .clicked()
-                        || ui.shortcut_pressed(Shortcut::command('s')))
-                        && let Err(e) = self.save(None)
                     {
-                        self.notice = e
-                    }
-                    if ui
-                        .button(format!("保存全部修改…  {}", self.dirty.len()))
-                        .disabled(self.clean())
-                        .clicked()
-                        || ui.shortcut_pressed(Shortcut::command('s').shift())
-                    {
-                        ui.show_file_dialog("all", cpui::FileDialog::open_folder())
-                    }
-                    if let Some(path) = ui.file_dialog_result("all").and_then(|s| s.first())
-                        && let Err(e) = self.save(Some(path))
-                    {
-                        self.notice = e
-                    }
-                    if !self.clean() && ui.button("放弃未保存修改并返回").clicked() {
-                        self.dirty.clear();
                         self.exit = Some(i)
                     }
-                    ui.text(&self.notice);
-                }
-            });
+                    ui.segmented(&mut self.mask_edit).w_fill().children(|g| {
+                        g.item(false, "浏览").icon(Icon::Eye);
+                        g.item(true, "打码").icon(Icon::Brush);
+                    });
+                    if ui.button("纯净阅读    Tab").ghost().w_fill().clicked() {
+                        self.pure = true;
+                        self.first = Some(i);
+                    }
+                    ui.separator();
+                    ui.text("视图").font_semibold();
+                    if ui.segmented(&mut self.single).w_fill().children(|g| {
+                        g.item(false, "连续阅读");
+                        g.item(true, "单页");
+                    }) {
+                        if self.single {
+                            self.width = ((h - 24.) * self.pages[i].width as f32
+                                / self.pages[i].height as f32)
+                                .clamp(180., w - 24.);
+                        }
+                        self.first = Some(i)
+                    }
+                    ui.row().items_center().w_fill().children(|ui| {
+                        if mini(ui, "上一页", Icon::ChevronLeft, i == 0) {
+                            self.first = Some(i - 1)
+                        }
+                        ui.text(format!("{:02} / {}", i + 1, self.pages.len()))
+                            .w_fill()
+                            .font_semibold();
+                        if mini(ui, "下一页", Icon::ChevronRight, i + 1 >= self.pages.len()) {
+                            self.first = Some(i + 1)
+                        }
+                    });
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.text("缩放").w_fill();
+                        ui.text(format!("{:.0}%", 100. * width / self.pages[i].width as f32))
+                            .muted();
+                        if mini(ui, "适宽", Icon::ZoomIn, false) {
+                            self.width = w - 24.;
+                            self.first = Some(i);
+                        }
+                    });
+                    if ui
+                        .slider(&mut self.width, 180.0..=w - 24.)
+                        .w_fill()
+                        .changed()
+                    {
+                        self.first = Some(i)
+                    }
+                    if self.mask_edit {
+                        ui.separator();
+                        ui.text("马赛克").font_semibold();
+                        ui.segmented(&mut self.erase).w_fill().children(|g| {
+                            g.item(false, "画笔").icon(Icon::Brush);
+                            g.item(true, "橡皮").icon(Icon::Eraser);
+                        });
+                        ui.text(format!("笔径  {} px", self.brush));
+                        ui.slider(&mut self.brush, 2..=300).w_fill();
+                        let mut grid = self.pages[i].grid.unwrap_or(14);
+                        ui.text(format!("格宽  {grid} px"));
+                        ui.slider(&mut grid, 2..=150).w_fill();
+                        if grid != self.pages[i].grid.unwrap_or(14) {
+                            self.pages[i].grid = Some(grid);
+                            if !loose || !self.pages[i].mask.is_empty() {
+                                self.dirty.insert(i);
+                            }
+                        }
+
+                        if (ui.button("撤销").clicked()
+                            || ui.shortcut_pressed(Shortcut::command('z'))
+                            || ui.key_pressed(Key::Undo))
+                            && self.pages[i].mask.pop().is_some()
+                        {
+                            if loose && self.pages[i].mask.is_empty() {
+                                self.dirty.remove(&i);
+                            } else {
+                                self.dirty.insert(i);
+                            }
+                        }
+                    }
+                    if loose {
+                        if (ui
+                            .button("保存当前图片")
+                            .primary()
+                            .disabled(!self.dirty.contains(&i))
+                            .clicked()
+                            || ui.shortcut_pressed(Shortcut::command('s')))
+                            && let Err(e) = self.save(None)
+                        {
+                            self.notice = e
+                        }
+                        if ui
+                            .button(format!("保存全部修改…  {}", self.dirty.len()))
+                            .disabled(self.clean())
+                            .clicked()
+                            || ui.shortcut_pressed(Shortcut::command('s').shift())
+                        {
+                            ui.show_file_dialog("all", cpui::FileDialog::open_folder())
+                        }
+                        if let Some(path) = ui.file_dialog_result("all").and_then(|s| s.first())
+                            && let Err(e) = self.save(Some(path))
+                        {
+                            self.notice = e
+                        }
+                        if !self.clean() && ui.button("放弃未保存修改并返回").clicked() {
+                            self.dirty.clear();
+                            self.exit = Some(i)
+                        }
+                        ui.text(&self.notice);
+                    }
+                });
         });
     }
-    pub fn paint(&self, f: &mut Frame<'_>, r: Rect) {
+    pub fn paint(&self, tag: u32, f: &mut Frame<'_>, r: Rect) {
+        if tag == 78 {
+            f.rounded(r, 6., Color::hex(0x24262c));
+            if let Some(img) = self.images.get(&self.active)
+                && let Some((_, b)) = self.visible.iter().find(|(i, _)| *i == self.active)
+            {
+                let scale = (r.w / b.2).min(r.h / b.3);
+                let x = r.x + (r.w - b.2 * scale) * 0.5;
+                let y = r.y + (r.h - b.3 * scale) * 0.5;
+                let mut copy;
+                let page = &self.pages[self.active];
+                let img = if page.mask.is_empty() {
+                    img
+                } else {
+                    copy = img.clone();
+                    paint::mosaic(&mut copy, page);
+                    &copy
+                };
+                f.pixels_scaled(
+                    Rect::new(x, y, b.2 * scale, b.3 * scale),
+                    img.width(),
+                    img.height(),
+                    img.data(),
+                    r,
+                );
+                let top = y + (-b.1).max(0.) * scale;
+                let bottom = y + (self.viewport - b.1).min(b.3) * scale;
+                let w = b.2 * scale;
+                for edge in [
+                    Rect::new(x, top, w, 2.),
+                    Rect::new(x, bottom - 2., w, 2.),
+                    Rect::new(x, top, 2., bottom - top),
+                    Rect::new(x + w - 2., top, 2., bottom - top),
+                ] {
+                    f.rect(edge, Color::hex(0x2994ff));
+                }
+            }
+            return;
+        }
         f.within(r, |f| {
             f.rect(r, Color::hex(0x25282c));
             for (i, b) in &self.visible {
                 if let Some(base) = self.images.get(i) {
                     let mut scratch;
-                    let img = if !self.local.is_empty() && !self.pages[*i].mask.is_empty() {
+                    let img = if !self.pages[*i].mask.is_empty() {
                         scratch = base.clone();
                         paint::mosaic(&mut scratch, &self.pages[*i]);
                         &scratch
@@ -431,7 +588,7 @@ impl App for Reader {
         Reader::ui(self, ui)
     }
     fn paint(&mut self, _tag: u32, f: &mut Frame<'_>, r: Rect) {
-        Reader::paint(self, f, r)
+        Reader::paint(self, _tag, f, r)
     }
 }
 #[cfg(test)]

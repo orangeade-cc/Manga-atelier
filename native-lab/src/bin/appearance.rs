@@ -82,14 +82,23 @@ impl Window {
                 r,
             );
         } else {
+            f.rounded(r, 17., Color::hex(0xa4afbe));
             f.rounded(
-                Rect::new(r.x + 1., r.y + 1., 32., 32.),
-                9.,
-                Color::hex(0x097ce9),
+                Rect::new(r.x + 2., r.y + 2., 30., 30.),
+                15.,
+                Color::hex(if self.ed.view.dark {
+                    0x222932
+                } else {
+                    0xf3f6fa
+                }),
             );
-            for (x, y, w, h) in [(7., 7., 9., 20.), (18., 7., 9., 8.), (18., 17., 9., 10.)] {
-                f.rounded(Rect::new(r.x + x, r.y + y, w, h), 1.6, Color::hex(0xffffff))
-            }
+            f.text(
+                Font::ui(14.),
+                (r.x + 10., r.y + 21.),
+                "—",
+                Color::hex(0x8290a4),
+                r,
+            );
         }
     }
     pub(super) fn header(&mut self, ui: &mut Ui<'_>) {
@@ -109,7 +118,13 @@ impl Window {
                     self.studio
                         .allowance()
                         .map(|(n, m)| format!("可用额度  {n:.1} / {m:.1}"))
-                        .unwrap_or_else(|| "生图渠道".into()),
+                        .unwrap_or_else(|| {
+                            if self.studio.message.is_empty() {
+                                "生图渠道 · 暂无额度数据".into()
+                            } else {
+                                self.studio.message.clone()
+                            }
+                        }),
                 );
                 if q.clicked() {
                     self.studio.options = 0;
@@ -160,10 +175,51 @@ impl Window {
                     ui.clear_focus();
                     ui.open_dialog("palette");
                 }
-                if tool(ui, "素材", Icon::Image) {
-                    self.gallery.project();
-                    ui.request_repaint()
-                }
+                let tr = ui
+                    .button(if self.studio.prefs.translate {
+                        if self.studio.prefs.bing {
+                            "Bing 补译"
+                        } else {
+                            "Google 补译"
+                        }
+                    } else {
+                        "补译关"
+                    })
+                    .ghost()
+                    .small()
+                    .icon(Icon::ChevronDown)
+                    .response();
+                ui.popover(&tr).children(|ui| {
+                    ui.column().w(155).gap(4).children(|ui| {
+                        for (i, name) in ["关闭在线补译", "Google", "Bing"].iter().enumerate()
+                        {
+                            let b = ui.button(*name).small().w_fill();
+                            if (if i
+                                == if self.studio.prefs.translate {
+                                    1 + usize::from(self.studio.prefs.bing)
+                                } else {
+                                    0
+                                } {
+                                b.primary()
+                            } else {
+                                b.ghost()
+                            })
+                            .clicked()
+                            {
+                                self.studio.prefs.translate = i > 0;
+                                self.studio.prefs.bing = i == 2;
+                                self.studio.save_settings();
+                                ui.close_popover();
+                            }
+                        }
+                        if ui
+                            .switch(&mut self.studio.prefs.online_tags, "词条联想")
+                            .changed()
+                        {
+                            self.studio.save_settings();
+                        }
+                    });
+                });
                 if mini(ui, "工作台设置", Icon::Gear, false) {
                     self.studio.options = 1;
                     ui.open_dialog("preferences")

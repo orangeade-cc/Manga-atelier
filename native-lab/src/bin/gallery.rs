@@ -1,8 +1,10 @@
 use super::*;
 use atelier_native_lab::media;
 use manga_core::Take;
-use std::{collections::HashMap, fs};
-const EXT: &[&str] = &["png", "webp", "jpeg", "jpg", "svg"];
+use std::collections::HashMap;
+#[cfg(test)]
+use std::fs;
+
 #[derive(Clone)]
 struct Item {
     file: PathBuf,
@@ -13,75 +15,19 @@ struct Item {
 #[derive(Default)]
 pub struct Gallery {
     pub open: bool,
-    personal: bool,
+
     expanded: bool,
     filter: String,
     first: usize,
     selected: Option<Item>,
-    files: Vec<PathBuf>,
+
     thumbs: HashMap<String, cpui::Bitmap>,
     pending: Option<std::sync::mpsc::Receiver<(String, Option<atelier_native_lab::RgbaImage>)>>,
     failed: std::collections::HashSet<String>,
     message: String,
 }
-fn personal_dir() -> Result<PathBuf, String> {
-    let root = media::local_root()?.join("Materials");
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    Ok(root)
-}
-fn copy_in(file: &Path, root: &Path, crop: Option<[f64; 4]>) -> Result<(), String> {
-    let (bytes, _) = media::crop_data(file, crop)?;
-    if !EXT.contains(&manga_core::photo::ext(file).as_str()) {
-        return Err("文件格式不支持".into());
-    }
-    let stem = file.file_stem().ok_or("文件名无效")?.to_string_lossy();
-    let ext = if media::is_svg(file) || crop.is_some() {
-        "png".into()
-    } else {
-        manga_core::photo::ext(file)
-    };
-    use std::io::Write;
-    for i in 0..10000 {
-        let dest = root.join(if i == 0 {
-            format!("{stem}.{ext}")
-        } else {
-            format!("{stem} ({i}).{ext}")
-        });
-        match fs::File::create_new(dest) {
-            Ok(mut f) => return f.write_all(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("同名文件过多".into())
-}
 impl Gallery {
-    fn refresh(&mut self) {
-        self.files.clear();
-        self.first = 0;
-        self.selected = None;
-        if let Ok(path) = personal_dir()
-            && let Ok(entries) = fs::read_dir(path)
-        {
-            self.files = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && !p.is_symlink()
-                        && EXT.contains(&manga_core::photo::ext(p).as_str())
-                })
-                .collect();
-            self.files.sort();
-        }
-    }
-    pub fn personal(&mut self) {
-        self.personal = true;
-        self.open = true;
-        self.refresh()
-    }
     pub fn project(&mut self) {
-        self.personal = false;
         self.open = true;
         self.first = 0;
         self.selected = None;
@@ -90,23 +36,7 @@ impl Gallery {
     }
     fn items(&self, ed: Option<&Editor>) -> Vec<Item> {
         let mut list = vec![];
-        if self.personal {
-            for file in &self.files {
-                let label = file
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                if label.contains(&self.filter) {
-                    list.push(Item {
-                        label,
-                        file: file.clone(),
-                        page: None,
-                        take: None,
-                    })
-                }
-            }
-        } else if let Some(ed) = ed {
+        if let Some(ed) = ed {
             for (i, p) in ed.source.book.pages.iter().enumerate() {
                 if !self.filter.is_empty()
                     && !p.title.contains(&self.filter)
@@ -242,61 +172,31 @@ impl Gallery {
                     if ui.button("‹  返回").clicked() {
                         self.open = false
                     }
-                    if ed.is_some() && ui.button("工程素材").clicked() {
-                        self.project()
-                    }
-                    if ui.button("个人素材").clicked() {
-                        self.personal()
-                    }
+
                     let before = self.filter.clone();
                     ui.text_input(&mut self.filter)
-                        .placeholder(if self.personal {
-                            "文件名"
-                        } else {
-                            "页码或页面标题"
-                        })
+                        .placeholder("页码或页面标题")
                         .w(175);
                     if self.filter != before {
                         self.first = 0
                     }
-                    if !self.personal
-                        && ui
-                            .button(if self.expanded {
-                                "仅采用稿"
-                            } else {
-                                "展开候选"
-                            })
-                            .clicked()
+                    if ui
+                        .button(if self.expanded {
+                            "仅采用稿"
+                        } else {
+                            "展开候选"
+                        })
+                        .clicked()
                     {
                         self.expanded = !self.expanded;
                         self.first = 0
                     }
-                    if self.personal && ui.button("＋ 导入").primary().clicked() {
-                        ui.show_file_dialog(
-                            "collect",
-                            cpui::FileDialog::open_files().filter("图片", EXT),
-                        )
-                    }
                 });
-                if let Some(files) = ui.file_dialog_result("collect") {
-                    self.message.clear();
-                    for path in files {
-                        if let Err(e) = personal_dir().and_then(|root| copy_in(path, &root, None)) {
-                            self.message = e;
-                            break;
-                        }
-                    }
-                    self.refresh()
-                }
+
                 let list = self.items(ed.as_deref());
                 self.first = self.first.min(list.len().saturating_sub(1) / count * count);
                 ui.row().gap(10).items_center().children(|ui| {
-                    ui.heading(if self.personal {
-                        "个人素材"
-                    } else {
-                        "工程素材"
-                    });
-                    ui.text(format!("{} 张", list.len())).muted();
+                    ui.heading("生成记录");
                     if ui
                         .button("上一组")
                         .small()
@@ -436,14 +336,7 @@ impl Gallery {
                                 }
                             }
                         }
-                        if !self.personal && ui.button("复制到个人素材").w_fill().clicked() {
-                            self.message = match personal_dir().and_then(|root| {
-                                copy_in(&item.file, &root, item.take.as_ref().and_then(|t| t.crop))
-                            }) {
-                                Ok(()) => "已复制".into(),
-                                Err(e) => e,
-                            }
-                        }
+
                         if ui.button("打开所在位置").w_fill().clicked() {
                             let _ = std::process::Command::new("explorer.exe")
                                 .arg("/select,")
@@ -489,13 +382,7 @@ pub fn verify(root: &Path, ed: &Editor) {
         target.panel().unwrap().reference,
         target.page().bubbles[0].sticker
     );
-    let out = root.join("personal");
-    fs::create_dir(&out).unwrap();
-    copy_in(&item.file, &out, item.take.as_ref().unwrap().crop).unwrap();
-    assert_eq!(
-        media::dimensions(&out.read_dir().unwrap().next().unwrap().unwrap().path()).unwrap(),
-        data.1
-    );
+
     let badge = root.join("badge.svg");
     fs::write(&badge,r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><circle cx="20" cy="20" r="12" fill="red"/></svg>"#).unwrap();
     target.sticker(&badge).unwrap();

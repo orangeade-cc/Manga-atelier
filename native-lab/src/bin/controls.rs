@@ -63,7 +63,7 @@ pub(super) struct Tools {
     pub(super) scene_open: bool,
     pub(super) negatives: [bool; 4],
     pub(super) hide_markers: bool,
-    framing: bool,
+    pub(super) framing: bool,
     image_drag: Option<(usize, usize, f32, f32, [f64; 3])>,
     thumbs: std::collections::HashMap<String, cpui::Bitmap>,
     navigator: Option<FrameStrip>,
@@ -109,7 +109,7 @@ impl Default for Tools {
             frame_drag: None,
             pan_image: false,
             anchor_drag: None,
-            scene_open: false,
+            scene_open: true,
             negatives: [false; 4],
             hide_markers: false,
             framing: false,
@@ -362,7 +362,8 @@ impl Tools {
             self.framing_draft = None;
             return false;
         };
-        if ed.page().whole && !self.pan_image {
+        let pan = self.pan_image || self.framing || self.image_drag.is_some();
+        if ed.page().whole && !pan {
             if down
                 && ui.input().pressed
                 && let Some(Action::Panel(k)) = ed.action_at(x, y)
@@ -372,7 +373,7 @@ impl Tools {
             }
             return false;
         }
-        if self.pan_image {
+        if pan {
             if down
                 && ui.input().pressed
                 && self.image_drag.is_none()
@@ -1293,10 +1294,6 @@ fn actor_inspector(
                             }
                         }
                     });
-                if ui.button("管理角色与参考").w_fill().small().clicked() {
-                    studio.section = Section::Roles;
-                    ui.close_popover();
-                }
             });
         });
     });
@@ -1304,22 +1301,27 @@ fn actor_inspector(
         return;
     }
     studio.role = studio.role.min(count - 1);
-    for (row, group) in panel.anchors.chunks(3).enumerate() {
-        ui.segmented(&mut studio.role).w_fill().children(|g| {
-            for (col, a) in group.iter().enumerate() {
-                let no = row * 3 + col;
-                let name = a
-                    .role
-                    .name
-                    .chars()
-                    .take(if group.len() == 3 { 3 } else { 5 })
-                    .collect::<String>();
-                g.item(
-                    no,
-                    format!("{}  {name}{}", no + 1, if a.enabled { "" } else { " · 停" }),
-                );
-            }
-        });
+    if count > 1 {
+        for (row, group) in panel.anchors.chunks(3).enumerate() {
+            ui.segmented(&mut studio.role)
+                .small()
+                .w_fill()
+                .children(|g| {
+                    for (col, a) in group.iter().enumerate() {
+                        let no = row * 3 + col;
+                        let name = a
+                            .role
+                            .name
+                            .chars()
+                            .take(if group.len() == 3 { 3 } else { 5 })
+                            .collect::<String>();
+                        g.item(
+                            no,
+                            format!("{}  {name}{}", no + 1, if a.enabled { "" } else { " · 停" }),
+                        );
+                    }
+                });
+        }
     }
     let k = studio.role;
     let a = &panel.anchors[k];
@@ -1362,26 +1364,10 @@ fn actor_inspector(
             model,
             "actor",
             2,
-            70,
+            54,
         );
         ui.row().w_fill().items_center().gap(4).children(|ui| {
-            for (label, position) in ["X", "Y"].into_iter().zip(&mut actor.center) {
-                ui.text(label).muted();
-                let mut percent = (*position * 100.).round() as i32;
-                let r = ui
-                    .number_input(&mut percent, 0..=100)
-                    .small()
-                    .w(58)
-                    .suffix("%")
-                    .no_steppers()
-                    .response();
-                *input |= r.focused();
-                if r.changed() {
-                    *position = percent as f64 / 100.;
-                }
-            }
             ui.text("").w_fill();
-            ui.copy_button(&actor.role.prompt);
             if mini(
                 ui,
                 "清空角色提示词",
@@ -1443,10 +1429,6 @@ fn frames(
     let mut whole = ed.page().whole;
     ui.row().w_fill().gap(2).items_center().children(|ui| {
         if !whole {
-            ui.segmented(&mut tools.pan_image).small().children(|g| {
-                g.item(false, "画框");
-                g.item(true, "移图");
-            });
             if super::mini(ui, "添加画格", Icon::Plus, false) {
                 ed.add_frame(false)
             }
@@ -1458,7 +1440,6 @@ fn frames(
             }
             ui.text("").w_fill();
         } else {
-            ui.switch(&mut tools.pan_image, "移动底图");
             ui.text("").w_fill();
         }
         if ui.segmented(&mut whole).small().children(|g| {
@@ -1631,7 +1612,6 @@ fn frames(
                 }
             } else {
                 ui.text("").w_fill();
-                ui.copy_button(scene);
             }
             neg_toggle(ui, &mut tools.negatives[0], &ed.page().scene_negative);
         });
@@ -1696,8 +1676,9 @@ fn frames(
                 }
                 if mini(ui, "调整取景", Icon::Crop, f.image.is_none()) {
                     tools.framing = !tools.framing;
+                    tools.pan_image = tools.framing;
                 }
-                ui.copy_button(&f.prompt);
+
                 if mini(ui, "清空画面描述", Icon::Trash, f.prompt.is_empty()) {
                     value.clear();
                 }
@@ -1782,7 +1763,7 @@ fn frames(
                     ui.text(format!("第 {} 格 · 局部描述", k + 1))
                         .font_semibold()
                         .w_fill();
-                    ui.copy_button(&local.prompt);
+
                     neg_toggle(ui, &mut tools.negatives[2], &local.negative);
                 });
                 let mut v = local.prompt.clone();
@@ -1822,15 +1803,9 @@ fn frames(
                 }
             }
         });
-    ui.column()
-        .w_fill()
-        .rounded_lg()
-        .p(9)
-        .gap(6)
-        .bg(surface)
-        .children(|ui| {
-            actor_inspector(ui, ed, studio, tools, input, epoch, &model);
-        });
+    ui.separator();
+    actor_inspector(ui, ed, studio, tools, input, epoch, &model);
+    studio.reference(ui, ed);
     if ui
         .button("组合预览")
         .icon(if tools.composite {
@@ -1907,15 +1882,6 @@ fn frames(
             tools.take_detail = Some((ed.page().id.clone(), f.id.clone(), g.clone()));
             tools.show_take = true;
         }
-    }
-    if ui
-        .button("角色与精准参考")
-        .icon(Icon::Locate)
-        .outline()
-        .w_fill()
-        .clicked()
-    {
-        studio.section = Section::Roles
     }
 }
 
@@ -2085,7 +2051,10 @@ pub(super) fn candidates(
                         ui.set_cursor(cpui::CursorIcon::Pointer);
                     }
                     if response.clicked() && k > 0 {
-                        ed.choose(k - 1)
+                        ed.choose(k - 1);
+                        if ui.is_dialog_open("takes") {
+                            ui.close_dialog("takes");
+                        }
                     }
                 }
             });

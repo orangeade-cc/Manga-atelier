@@ -19,6 +19,9 @@ name="atelier-cpu"
 path="../src/bin/cpu.rs"
 [profile.release]
 opt-level=2
+
+[build-dependencies]
+embed-resource = "3.0.12"
 [[bin]]
 name="atelier-reader"
 path="../src/bin/reader.rs"

@@ -25,6 +25,8 @@ pub struct Preferences {
     pub auto_agent: bool,
     pub reconnect: bool,
     pub translate: bool,
+    pub bing: bool,
+    pub language_initialized: bool,
     pub online_tags: bool,
     pub picks: Option<f32>,
     pub tile: Option<f32>,
@@ -89,10 +91,40 @@ fn settings_path() -> Option<PathBuf> {
 }
 impl Preferences {
     pub fn read() -> Self {
-        settings_path()
+        let mut prefs: Self = settings_path()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !prefs.language_initialized && !cfg!(test) {
+            prefs.translate = true;
+            prefs.online_tags = true;
+            prefs.language_initialized = true;
+            if let Some(path) = settings_path().map(|p| p.with_file_name("artist-import.json"))
+                && let Ok(bytes) = std::fs::read(path)
+                && let Ok(import) = serde_json::from_slice::<Self>(&bytes)
+            {
+                if prefs.route.is_none()
+                    && prefs.gateways.is_empty()
+                    && let Some(route) = import.route
+                    && manga_nai::address(Some(&route)).is_ok()
+                {
+                    prefs.route = Some(route.clone());
+                    prefs.gateways.push(route);
+                    prefs.reconnect = true;
+                }
+                for a in import.artists {
+                    if !prefs.artists.iter().any(|v| v.name == a.name) {
+                        prefs.artists.push(a);
+                    }
+                }
+                for (k, v) in import.covers {
+                    prefs.covers.entry(k).or_insert(v);
+                }
+                prefs.default_artist = prefs.default_artist.or(import.default_artist);
+            }
+            let _ = prefs.persist();
+        }
+        prefs
     }
     pub fn persist(&self) -> Result<(), String> {
         if let Some(path) = settings_path() {
@@ -284,6 +316,31 @@ impl Default for Studio {
     }
 }
 impl Studio {
+    pub(super) fn poll_home(&mut self, ui: &mut Ui<'_>) {
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(reply) => {
+                    self.rx = None;
+                    self.quota = reply.quota;
+                    match reply.result {
+                        Ok(_) => {
+                            self.prefs.reconnect = true;
+                            self.save_settings();
+                            self.message = "已连接".into()
+                        }
+                        Err(e) => self.message = e,
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.request_repaint_after(Duration::from_millis(60))
+                }
+                Err(_) => {
+                    self.rx = None;
+                    self.message = "查询中断".into()
+                }
+            }
+        }
+    }
     pub fn busy(&self) -> bool {
         self.rx.is_some() || !self.queue.is_empty()
     }

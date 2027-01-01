@@ -12,7 +12,10 @@ struct Cover {
 #[derive(Default)]
 pub struct Shelf {
     window: Option<Window>,
-    gallery: gallery::Gallery,
+    settings: Option<Studio>,
+    draft: Option<(Option<String>, manga_core::Recipe, Option<String>)>,
+    folders: std::collections::HashMap<PathBuf, Option<cpui::Bitmap>>,
+    icon: Option<cpui::Bitmap>,
     reader: Option<Reader>,
     prefs: studio::Preferences,
     art_covers: library::Covers,
@@ -62,6 +65,12 @@ impl Shelf {
             example,
             ..Self::default()
         };
+        if !cfg!(test) {
+            let path = s.example.with_file_name("寄往明天的信");
+            if path.join("project.manga").is_file() && !s.prefs.recent.contains(&path) {
+                s.prefs.recent.insert(0, path);
+            }
+        }
         if let Some(path) = args {
             s.open(path)
         }
@@ -184,13 +193,15 @@ impl Shelf {
                 .bg(rail)
                 .children(|ui| {
                     ui.row().items_center().h(46).gap(9).children(|ui| {
-                        ui.text("Manga Atelier").font_semibold().text_size(18);
+                        ui.image(self.icon.get_or_insert_with(app_icon))
+                            .size(27, 27);
+                        ui.text("Manga Atelier").font_semibold().text_size(16);
                     });
-                    for (i, title) in ["工程书架", "本地图片", "收藏画风"].iter().enumerate()
+                    for (i, title) in ["书架", "看图器", "画师串", "设置"].iter().enumerate()
                     {
                         let b = ui
                             .button(*title)
-                            .icon([Icon::Home, Icon::Folders, Icon::Palette][i])
+                            .icon([Icon::Home, Icon::Image, Icon::Palette, Icon::Gear][i])
                             .w_fill();
                         if (if i == self.tab {
                             b.primary()
@@ -199,21 +210,17 @@ impl Shelf {
                         })
                         .clicked()
                         {
-                            self.tab = i;
+                            if i == 3 {
+                                self.settings = Some(Studio::default());
+                                ui.open_dialog("preferences");
+                            } else {
+                                self.tab = i;
+                            }
                             self.filter.clear();
                             self.create = false
                         }
                     }
-                    if ui
-                        .button("个人素材")
-                        .icon(Icon::Image)
-                        .ghost()
-                        .w_fill()
-                        .clicked()
-                    {
-                        self.gallery.personal();
-                        ui.request_repaint()
-                    }
+
                     ui.column().h_fill().children(|_| {});
                     if ui
                         .button("打开工程…")
@@ -246,19 +253,75 @@ impl Shelf {
                 });
             ui.scroll().fill().p(24).gap(18).children(|ui| {
                 if self.tab == 1 {
-                    ui.heading("本地图片");
-                    if ui.button("打开图片文件夹…").clicked() {
+                    ui.heading("看图器");
+                    if ui
+                        .button("打开图片文件夹…")
+                        .icon(Icon::FolderOpen)
+                        .clicked()
+                    {
                         ui.show_file_dialog("folder", cpui::FileDialog::open_folder())
                     }
                     let mut folder = ui
                         .file_dialog_result("folder")
                         .and_then(|v| v.first())
                         .cloned();
-                    for dir in &self.prefs.folders {
-                        if ui.button(dir.display().to_string()).clicked() {
-                            folder = Some(dir.clone())
-                        }
+                    if !self.prefs.folders.is_empty() {
+                        ui.text("最近打开").font_semibold();
                     }
+                    ui.flow().w_fill().gap(18).children(|ui| {
+                        for dir in &self.prefs.folders {
+                            let image = self
+                                .folders
+                                .entry(dir.clone())
+                                .or_insert_with(|| reader_view::folder_cover(dir));
+                            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                            ui.column().w(154).gap(5).children(|ui| {
+                                if let Some(img) = image
+                                    && book_image(ui, img, 150., 136., &name)
+                                {
+                                    folder = Some(dir.clone())
+                                }
+                                let b = ui
+                                    .button(name.chars().take(11).collect::<String>())
+                                    .icon(Icon::FolderOpen)
+                                    .ghost()
+                                    .w_fill()
+                                    .response();
+                                ui.tooltip(&b, dir.to_string_lossy());
+                                if b.clicked() {
+                                    folder = Some(dir.clone())
+                                }
+                            });
+                        }
+                    });
+                    ui.text("书架").font_semibold();
+                    let mut dirs = self.prefs.recent.clone();
+                    if !dirs.contains(&self.example) && self.example.join("project.manga").is_file()
+                    {
+                        dirs.push(self.example.clone())
+                    }
+                    ui.flow().w_fill().gap(18).children(|ui| {
+                        for path in dirs {
+                            let c = self.covers.entry(path.clone()).or_insert_with(|| {
+                                Self::cover(
+                                    &path,
+                                    self.prefs.last_page.get(&path),
+                                    false,
+                                    path == self.example,
+                                )
+                            });
+                            ui.column().w(150).gap(5).children(|ui| {
+                                if c.image
+                                    .as_ref()
+                                    .is_some_and(|img| book_image(ui, img, 150., 210., &c.title))
+                                    || ui.button(&c.title).ghost().w_fill().clicked()
+                                {
+                                    next = Some(path.clone());
+                                }
+                                ui.text(format!("{} 页", c.count)).muted();
+                            });
+                        }
+                    });
                     if let Some(path) = folder {
                         match Reader::folder(&path) {
                             Ok(r) => {
@@ -275,48 +338,11 @@ impl Shelf {
                     return;
                 }
                 if self.tab == 2 {
-                    ui.heading("收藏画风");
-                    if self.prefs.artists.is_empty() {
-                        ui.text("暂无收藏").muted();
-                    }
-                    ui.text_input(&mut self.filter)
-                        .placeholder("搜索收藏")
-                        .w_fill();
-                    for a in self.prefs.artists.clone() {
-                        if !a.name.to_lowercase().contains(&self.filter.to_lowercase()) {
-                            continue;
-                        }
-                        ui.row().w_fill().items_center().gap(12).children(|ui| {
-                            self.art_covers.tile(ui, &self.prefs, &a.name, 60);
-                            ui.text(&a.name).font_semibold().w_fill();
-                            if let Some(params) = &a.params {
-                                ui.text(format!(
-                                    "{} · {} 步 · CFG {:.1}",
-                                    library::model_name(&params.model),
-                                    params.steps,
-                                    params.scale
-                                ))
-                                .muted();
-                            }
-                            if ui
-                                .button(if self.prefs.default_artist.as_ref() == Some(&a.name) {
-                                    "默认"
-                                } else {
-                                    "设为默认"
-                                })
-                                .clicked()
-                            {
-                                self.prefs.default_artist = Some(a.name.clone());
-                                if let Err(e) = self.prefs.persist() {
-                                    self.error = e
-                                }
-                            }
-                        });
-                    }
+                    self.artists(ui);
                     return;
                 }
                 ui.row().w_fill().items_center().gap(16).children(|ui| {
-                    ui.heading("工程书架").w_fill();
+                    ui.heading("书架").w_fill();
                     ui.text_input(&mut self.filter)
                         .placeholder("搜索作品")
                         .w(260);
@@ -483,8 +509,22 @@ impl Shelf {
                 }
             });
         });
+        if let Some(settings) = &mut self.settings {
+            settings.poll_home(ui);
+            settings.preferences_dialog(ui, 380., 0);
+            if !ui.is_dialog_open("preferences") && !settings.busy() {
+                self.prefs = studio::Preferences::read();
+                self.settings = None;
+            }
+        }
+        self.edit_artist(ui);
         if let Some(path) = next {
             self.open(path);
+            if self.tab == 1
+                && let Some(win) = &self.window
+            {
+                self.reader = Some(Reader::book(&win.ed));
+            }
             if let (Some(id), Some(win)) = (target, &mut self.window) {
                 if id.is_empty() {
                     win.show_overview()
@@ -493,6 +533,191 @@ impl Shelf {
                 }
             }
             ui.request_repaint()
+        }
+    }
+}
+impl Shelf {
+    fn artists(&mut self, ui: &mut Ui<'_>) {
+        ui.row().w_fill().items_center().gap(12).children(|ui| {
+            ui.heading("画师串").w_fill();
+            ui.text_input(&mut self.filter)
+                .placeholder("搜索画师串")
+                .w(240);
+            if ui.button("添加画师串").primary().icon(Icon::Plus).clicked() {
+                self.draft = Some((
+                    None,
+                    manga_core::Recipe {
+                        name: String::new(),
+                        params: Some(spec::defaults()),
+                        ..spec::recipe()
+                    },
+                    None,
+                ));
+                ui.open_dialog("edit-artist");
+            }
+        });
+        let query = self.filter.to_lowercase();
+        ui.flow().w_fill().gap(22).children(|ui| {
+            for a in self.prefs.artists.clone() {
+                if !a.name.to_lowercase().contains(&query)
+                    && !a.prompt.to_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                ui.column().w(166).gap(7).children(|ui| {
+                    let click = self.art_covers.tile(ui, &self.prefs, &a.name, 166);
+                    ui.row().items_center().w_fill().gap(4).children(|ui| {
+                        let edit = ui.button(&a.name).ghost().w_fill().response();
+                        ui.tooltip(&edit, "编辑画师串");
+                        if click || edit.clicked() {
+                            self.draft = Some((
+                                Some(a.name.clone()),
+                                a.clone(),
+                                self.prefs.covers.get(&a.name).cloned(),
+                            ));
+                            ui.open_dialog("edit-artist");
+                        }
+                        let active = self.prefs.default_artist.as_ref() == Some(&a.name);
+                        let star = ui
+                            .button(if active { "★" } else { "☆" })
+                            .ghost()
+                            .small()
+                            .response();
+                        ui.tooltip(
+                            &star,
+                            if active {
+                                "默认画师串"
+                            } else {
+                                "设为默认"
+                            },
+                        );
+                        if star.clicked() {
+                            self.prefs.default_artist = Some(a.name.clone());
+                            if let Err(e) = self.prefs.persist() {
+                                self.error = e;
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+    fn edit_artist(&mut self, ui: &mut Ui<'_>) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let Some((old, r, cover)) = &mut self.draft else {
+            return;
+        };
+        let mut save = false;
+        ui.dialog("edit-artist").w(632).children(|ui| {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.heading(if old.is_some() {
+                    "编辑画师串"
+                } else {
+                    "添加画师串"
+                })
+                .w_fill();
+                if mini(ui, "取消", Icon::Close, false) {
+                    ui.close_dialog("edit-artist");
+                }
+            });
+            if let Some(img) = ui
+                .file_dialog_result("art-cover")
+                .and_then(|p| p.first())
+                .and_then(|p| atelier_native_lab::media::cover(p))
+            {
+                *cover = Some(STANDARD.encode(img));
+            }
+            ui.row().w_fill().gap(16).children(|ui| {
+                ui.column().w(122).gap(6).children(|ui| {
+                    let img = cover
+                        .as_ref()
+                        .and_then(|s| STANDARD.decode(s).ok())
+                        .and_then(|b| cpui::Bitmap::from_png(&b).ok());
+                    let hit = if let Some(img) = img {
+                        ui.image(&img).size(122, 122).response().clicked()
+                    } else {
+                        false
+                    };
+                    if ui.button("选择配图").icon(Icon::Image).w_fill().clicked() || hit {
+                        ui.show_file_dialog(
+                            "art-cover",
+                            cpui::FileDialog::open_file()
+                                .filter("图片", &["jpg", "jpeg", "png", "webp"]),
+                        );
+                    }
+                });
+                ui.column().w_fill().gap(8).children(|ui| {
+                    ui.text_input(&mut r.name)
+                        .placeholder("画师串名称")
+                        .w_fill();
+                    let a = r.params.get_or_insert_with(spec::defaults);
+                    let mut models = spec::MODELS
+                        .map(|(n, id)| (id.to_string(), n.to_string()))
+                        .to_vec();
+                    if !models.iter().any(|(id, _)| *id == a.model) {
+                        models.push((a.model.clone(), a.model.clone()));
+                    }
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.text("模型");
+                        ui.select(&mut a.model, &models).w_fill();
+                    });
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.text("采样器");
+                        ui.text_input(&mut a.sampler).w_fill();
+                    });
+                    ui.row().items_center().w_fill().children(|ui| {
+                        ui.text("步数");
+                        ui.number_input(&mut a.steps, 1..=50).w_fill();
+                        ui.text("CFG");
+                        ui.number_input(&mut a.scale, 1.0..=10.0).w_fill();
+                    });
+                });
+            });
+            ui.text("正词").font_semibold();
+            ui.textarea(&mut r.prompt).h(100).w_fill();
+            ui.text("负词").font_semibold();
+            ui.textarea(&mut r.negative).h(70).w_fill();
+            let duplicate = old.as_ref() != Some(&r.name)
+                && self.prefs.artists.iter().any(|a| a.name == r.name);
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(if duplicate { "名称已存在" } else { "" }).w_fill();
+                if ui.button("取消").ghost().clicked() {
+                    ui.close_dialog("edit-artist");
+                }
+                save = ui
+                    .button("保存")
+                    .primary()
+                    .disabled(
+                        duplicate
+                            || r.name.trim().is_empty()
+                            || r.params
+                                .as_ref()
+                                .is_none_or(|a| a.sampler.trim().is_empty()),
+                    )
+                    .clicked();
+            });
+        });
+        if save {
+            if let Some(name) = old {
+                self.prefs.artists.retain(|a| a.name != *name);
+                self.prefs.covers.remove(name);
+                if self.prefs.default_artist.as_ref() == Some(name) {
+                    self.prefs.default_artist = Some(r.name.clone());
+                }
+            }
+            if let Some(img) = cover.take() {
+                self.prefs.covers.insert(r.name.clone(), img);
+            }
+            self.prefs.artists.insert(0, r.clone());
+            self.art_covers = Default::default();
+            if let Err(e) = self.prefs.persist() {
+                self.error = e;
+            }
+            ui.close_dialog("edit-artist");
+            ui.request_repaint();
+        }
+        if !ui.is_dialog_open("edit-artist") {
+            self.draft = None;
         }
     }
 }
@@ -519,18 +744,21 @@ fn book_image(ui: &mut Ui<'_>, img: &cpui::Bitmap, w: f32, h: f32, title: &str) 
 }
 impl App for Shelf {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        if self.gallery.open {
-            self.gallery.ui(ui, None);
-            if !self.gallery.open {
-                ui.request_repaint()
-            }
-            return;
-        }
         if let Some(reader) = &mut self.reader {
             reader.ui(ui);
+            if let Some(win) = &mut self.window {
+                reader.sync_masks(&mut win.ed);
+                if win.ed.due() || ui.shortcut_pressed(Shortcut::command('s')) {
+                    win.ed.save();
+                }
+                if let Some(t) = win.ed.save_in() {
+                    ui.request_repaint_after(t);
+                }
+            }
             if let Some(i) = reader.exit {
                 if let Some(win) = &mut self.window {
                     win.ed.navigate(Action::Goto(i));
+                    win.tools.switch(&mut win.ed, Mode::Edit);
                     win.ed.publish(true)
                 }
                 self.reader = None;
@@ -558,9 +786,9 @@ impl App for Shelf {
         }
     }
     fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, r: Rect) {
-        if tag == 77 {
+        if matches!(tag, 77 | 78) {
             if let Some(reader) = &self.reader {
-                reader.paint(frame, r)
+                reader.paint(tag, frame, r)
             }
         } else if let Some(win) = &mut self.window {
             win.paint(tag, frame, r)

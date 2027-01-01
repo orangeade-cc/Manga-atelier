@@ -17,7 +17,6 @@ const ACTIONS: &[(&str, &str, &str, Icon)] = &[
     ("replace", "替换图片", "thtp", Icon::Image),
     ("batch", "选页重绘", "xych", Icon::Checklist),
     ("jobs", "生成队列", "scdl", Icon::Checklist),
-    ("assets", "工程素材", "gcsc", Icon::Image),
     ("read", "连续阅读", "lxyd", Icon::Eye),
     ("mask", "打码检查", "dm", Icon::Eraser),
     ("export", "导出 PNG", "dc", Icon::Download),
@@ -178,6 +177,7 @@ impl Window {
             "frame" | "crop" => {
                 self.tools.switch(&mut self.ed, Mode::Frames);
                 self.tools.pan_image = id == "crop";
+                self.tools.framing = self.tools.pan_image;
             }
             "bubble" | "text" => {
                 self.tools.switch(&mut self.ed, Mode::Edit);
@@ -209,15 +209,11 @@ impl Window {
                     "roles" => self.studio.section = Section::Roles,
                     "batch" => self.studio.section = Section::Batch,
                     "roll" => self.studio.submit(&self.ed, "manual"),
-                    _ => ui.show_file_dialog(
-                        "replace",
-                        cpui::FileDialog::open_file()
-                            .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
-                    ),
+                    _ => ui.open_dialog("takes"),
                 }
             }
             "jobs" => self.studio.section = Section::Queue,
-            "assets" => self.gallery.project(),
+
             "read" if !self.studio.busy() && !self.tools.busy() => self.reading = true,
             "settings" | "channel" => {
                 self.studio.options = usize::from(id == "settings");

@@ -4,6 +4,45 @@ use std::{
     path::{Path, PathBuf},
 };
 use tiny_skia::Pixmap;
+pub fn font_sample(name: &str, light: bool) -> Option<image::RgbaImage> {
+    use ab_glyph::{Font, FontVec};
+    let file = match name {
+        "微软雅黑" => "msyh.ttc",
+        "黑体" => "simhei.ttf",
+        "楷体" => "simkai.ttf",
+        "宋体" => "simsun.ttc",
+        "Arial" => "arial.ttf",
+        _ => "",
+    };
+    let path = if file.is_empty() {
+        font_path(name)?
+    } else {
+        PathBuf::from(std::env::var_os("WINDIR")?)
+            .join("Fonts")
+            .join(file)
+    };
+    let font = FontVec::try_from_vec(fs::read(path).ok()?).ok()?;
+    let mut img = image::RgbaImage::new(252, 50);
+    let gray = if light { 243 } else { 31 };
+    let sample = if font.glyph_id('春').0 == 0 {
+        "Manga Aa"
+    } else {
+        "春日物语Aa"
+    };
+    for (i, ch) in sample.chars().enumerate() {
+        if let Some(g) = font.outline_glyph(font.glyph_id(ch).with_scale(48.)) {
+            let bounds = g.px_bounds();
+            g.draw(|x, y, a| {
+                let px = x as i32 + (i * 41) as i32 + ((40. - bounds.width()) / 2.) as i32;
+                let py = y as i32 + 39 + bounds.min.y as i32;
+                if let Some(p) = img.get_pixel_mut_checked(px as u32, py as u32) {
+                    *p = image::Rgba([gray, gray, gray, (a * 255.) as u8]);
+                }
+            });
+        }
+    }
+    Some(img)
+}
 pub fn is_svg(p: &Path) -> bool {
     p.extension().is_some_and(|s| s.eq_ignore_ascii_case("svg"))
 }

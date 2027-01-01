@@ -15,7 +15,11 @@ impl Window {
         {
             self.context_target = self.ed.action_at(x, y);
             if !matches!(self.context_target, Some(Action::Goto(_))) {
-                let bubble = self.tools.mode == Mode::Edit && self.ed.grab(x, y);
+                let bubble =
+                    matches!(self.tools.mode, Mode::Edit | Mode::Frames) && self.ed.grab(x, y);
+                if bubble {
+                    self.tools.mode = Mode::Edit;
+                }
                 self.ed.end_drag();
                 if !bubble && let Some(Action::Panel(k)) = self.context_target {
                     self.ed.navigate(Action::Panel(k))
@@ -64,11 +68,9 @@ impl Window {
                     self.studio.submit(&self.ed, "manual")
                 }
                 if ui.menu_item("替换图片…").icon(Icon::Image).clicked() {
-                    ui.show_file_dialog(
-                        "replace",
-                        cpui::FileDialog::open_file()
-                            .filter("图片", &["png", "jpg", "jpeg", "webp", "svg"]),
-                    );
+                    self.tools.switch(&mut self.ed, Mode::Frames);
+                    self.studio.section = Section::Main;
+                    ui.open_dialog("takes");
                 }
                 if !self.ed.page().whole
                     && let Some(id) = self.ed.panel().map(|f| f.id.clone())

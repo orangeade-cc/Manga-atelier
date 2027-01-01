@@ -41,6 +41,7 @@ pub(super) struct Overview {
     pub(super) dragging: Option<(String, f32, f32)>,
     context: Option<String>,
     marker: Option<Box2>,
+    ghost: Option<(usize, f32, f32)>,
     jump: bool,
     resizing: bool,
 }
@@ -160,6 +161,10 @@ impl Window {
                             v.position = None;
                             v.movement = None;
                             ui.request_repaint();
+                        }
+                        if mini(ui, "查看生成记录", Icon::Image, false) {
+                            self.gallery.project();
+                            close = true;
                         }
                         let search = ui
                             .text_input(&mut v.query)
@@ -288,6 +293,7 @@ impl Window {
                     let rect = hit.rect();
                     v.cells.clear();
                     v.marker = None;
+                    v.ghost = None;
                     let first = (offset / row) as usize;
                     for (j, &i) in list
                         .iter()
@@ -357,6 +363,13 @@ impl Window {
                         && ui.input().down
                         && let Some((_, py)) = ui.pointer()
                     {
+                        if let Some((ref id, sx, sy)) = v.dragging
+                            && let Some((px, _)) = ui.pointer()
+                            && (px - sx).hypot(py - sy) > 5.
+                            && let Some(i) = ed.source.book.pages.iter().position(|p| &p.id == id)
+                        {
+                            v.ghost = Some((i, px, py));
+                        }
                         let dy = if py < area.y + 24. {
                             -10.
                         } else if py > area.y + area.h - 24. {
@@ -513,6 +526,15 @@ impl Window {
         }
         if let Some(b) = v.marker {
             f.rounded(rect(b), 1., blue);
+        }
+        if let Some((i, x, y)) = v.ghost
+            && let Some(img) = self.cache.get(i, true)
+        {
+            let w = 94.;
+            let h = w * img.height() as f32 / img.width() as f32;
+            let b = Box2(x - w * 0.5, y - h * 0.32, w, h);
+            f.rounded(rect(b.expand(3.)), 4., blue);
+            f.pixels_scaled(rect(b), img.width(), img.height(), img.data(), r);
         }
     }
 }

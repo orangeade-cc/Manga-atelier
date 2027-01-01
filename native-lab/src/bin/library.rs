@@ -61,14 +61,7 @@ fn apply(p: &mut Page, t: &Template) {
     p.stack
         .retain(|id| p.panels.iter().any(|f| &f.id == id) || p.bubbles.iter().any(|b| &b.id == id));
 }
-fn field(ui: &mut Ui<'_>, value: &mut String, label: &str, input: &mut bool, h: i32) {
-    ui.text(label).muted();
-    *input |= if h == 0 {
-        ui.text_input(value).w_fill().response().focused()
-    } else {
-        ui.textarea(value).w_fill().h(h as f32).response().focused()
-    }
-}
+
 fn store(list: &mut Vec<Recipe>, v: Recipe) {
     list.retain(|r| r.name != v.name);
     list.insert(0, v)
@@ -235,99 +228,42 @@ impl Studio {
         store(&mut self.prefs.roles, role);
         self.save_settings()
     }
-    fn roles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, input: &mut bool) {
-        ui.heading("角色与参考");
-        if ed.page().whole {
-            ui.row().gap(3).children(|ui| {
-                for i in 0..ed.page().panels.len() {
-                    if ui.button(i + 1).small().clicked() {
-                        ed.view.active = i;
-                        self.role = 0
-                    }
-                }
-            });
-        }
-        let k = ed.view.active;
-        if let Some(f) = ed.page().panels.get(k).cloned() {
-            for (i, a) in f.anchors.iter().enumerate() {
-                if ui.button(&a.role.name).w_fill().clicked() {
-                    self.role = i
+    fn roles(&mut self, ui: &mut Ui<'_>, ed: &mut Editor, _input: &mut bool) {
+        self.section = Section::Main;
+        self.reference(ui, ed)
+    }
+    pub(super) fn reference(&mut self, ui: &mut Ui<'_>, ed: &mut Editor) {
+        ui.row().items_center().w_fill().children(|ui| {
+            ui.text("精准参考").font_semibold().w_fill();
+            if ui.button("选择精准参考…").clicked() {
+                ui.show_file_dialog(
+                    "reference",
+                    cpui::FileDialog::open_file().filter("图片", &["png", "webp", "jpg"]),
+                )
+            }
+            if let Some(path) = ui.file_dialog_result("reference").and_then(|v| v.first()) {
+                match std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        manga_core::import_image(&ed.root, &bytes).map_err(|e| e.to_string())
+                    }) {
+                    Ok(name) => ed.frame_edit(|f| {
+                        f.reference = Some(name);
+                        f.no_reference = false
+                    }),
+                    Err(e) => ed.error = e,
                 }
             }
-            if let Some(a) = f.anchors.get(self.role) {
-                let mut v = a.clone();
-                field(ui, &mut v.role.name, "角色名", input, 0);
-                field(ui, &mut v.role.prompt, "角色词", input, 78);
-                field(ui, &mut v.role.negative, "负面词", input, 52);
-                for (j, axis) in ["X", "Y"].iter().enumerate() {
-                    ui.row().w_fill().gap(4).children(|ui| {
-                        ui.text(*axis);
-                        ui.slider(&mut v.center[j], 0.0..=1.0).w_fill();
-                    });
-                }
-                if ui
-                    .button(if v.enabled {
-                        "停用锚点"
-                    } else {
-                        "启用锚点"
-                    })
-                    .clicked()
-                {
-                    v.enabled = !v.enabled
-                }
-                if ui.button("收藏角色").clicked() {
-                    store(&mut self.prefs.roles, v.role.clone());
-                    self.save_settings()
-                }
-                if v != *a {
-                    ed.change(|p| p.panels[k].anchors[self.role] = v);
-                    self.changed(ed, false)
-                }
-                if ui.button("移除角色").clicked() {
-                    ed.change(|p| {
-                        p.panels[k].anchors.remove(self.role);
-                    });
-                    self.role = 0;
-                    self.changed(ed, false);
-                    return;
-                }
+            if ed.panel().is_some_and(|f| {
+                !f.no_reference && (f.reference.is_some() || ed.page().reference.is_some())
+            }) && ui.button("移除当前参考").clicked()
+            {
+                ed.frame_edit(|f| {
+                    f.reference = None;
+                    f.no_reference = true
+                })
             }
-            let mut choices = self.prefs.roles.clone();
-            choices.insert(0, spec::recipe());
-            for r in choices {
-                if ui.button(format!("＋ {}", r.name)).w_fill().clicked() {
-                    self.add_role(ed, r);
-                }
-            }
-        }
-        if ui.button("选择精准参考…").clicked() {
-            ui.show_file_dialog(
-                "reference",
-                cpui::FileDialog::open_file().filter("图片", &["png", "webp", "jpg"]),
-            )
-        }
-        if let Some(path) = ui.file_dialog_result("reference").and_then(|v| v.first()) {
-            match std::fs::read(path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    manga_core::import_image(&ed.root, &bytes).map_err(|e| e.to_string())
-                }) {
-                Ok(name) => ed.frame_edit(|f| {
-                    f.reference = Some(name);
-                    f.no_reference = false
-                }),
-                Err(e) => ed.error = e,
-            }
-        }
-        if ed.panel().is_some_and(|f| {
-            !f.no_reference && (f.reference.is_some() || ed.page().reference.is_some())
-        }) && ui.button("移除当前参考").clicked()
-        {
-            ed.frame_edit(|f| {
-                f.reference = None;
-                f.no_reference = true
-            })
-        }
+        });
     }
 }
 #[test]

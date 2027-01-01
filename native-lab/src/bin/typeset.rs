@@ -388,8 +388,54 @@ pub(super) fn swatch(ui: &mut Ui<'_>, label: &str, value: &mut String) {
         Color::hex(u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or_default());
     let presets = [0x111111, 0xffffff, 0xc02736, 0xf59742, 0x188565, 0x2464de].map(Color::hex);
     ui.text(label);
-    if ui.color_picker(&mut color).presets(&presets).changed() {
-        let byte = |v: f32| (v * 255.).round() as u8;
+    let (_, trigger) = ui
+        .column()
+        .w(34)
+        .h(22)
+        .bg(color)
+        .rounded_sm()
+        .bordered()
+        .children_with_response(|_| {});
+    ui.popover(&trigger).children(|ui| {
+        ui.column().gap(5).w(206).children(|ui| {
+            for colors in [
+                presets,
+                [0x8338ec, 0xff5699, 0x167bce, 0x059669, 0x64748b, 0xffcc00].map(Color::hex),
+            ] {
+                ui.row().gap(5).children(|ui| {
+                    for c in colors {
+                        let (_, pick) = ui
+                            .column()
+                            .w(29)
+                            .h(24)
+                            .bg(c)
+                            .rounded_sm()
+                            .bordered()
+                            .children_with_response(|_| {});
+                        if pick.clicked() {
+                            color = c;
+                            ui.close_popover();
+                        }
+                    }
+                });
+            }
+            for i in 0..3 {
+                let channel = match i {
+                    0 => &mut color.r,
+                    1 => &mut color.g,
+                    _ => &mut color.b,
+                };
+                ui.row().items_center().w_fill().children(|ui| {
+                    ui.text(["红", "绿", "蓝"][i]);
+                    ui.slider(channel, 0.0..=1.0).w_fill();
+                });
+            }
+        });
+    });
+    let byte = |v: f32| (v * 255.).round() as u8;
+    if color
+        != Color::hex(u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or_default())
+    {
         *value = format!(
             "#{:02x}{:02x}{:02x}",
             byte(color.r),
